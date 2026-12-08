@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::git::{is_oid, os_string, read_command};
+use crate::i18n::{is_zh, tr};
 use crate::project_files::{MAX_PREVIEW_BYTES, ProjectFileContent};
 
 pub const RECENT_LIMIT: usize = 200;
@@ -163,10 +164,10 @@ pub fn recent_for_branch(
             return Ok(Vec::new());
         }
         let oid = std::str::from_utf8(&verified.stdout)
-            .map_err(|_| "分支提交 ID 无效")?
+            .map_err(|_| tr("分支提交 ID 无效", "Invalid branch commit ID"))?
             .trim();
         if !is_oid(oid.as_bytes()) {
-            return Err("分支提交 ID 无效".into());
+            return Err(tr("分支提交 ID 无效", "Invalid branch commit ID").into());
         }
         cmd.arg(oid);
     } else {
@@ -179,10 +180,10 @@ pub fn recent_for_branch(
                 .map_err(|e| e.to_string())?;
             if result.status.success() {
                 let oid = std::str::from_utf8(&result.stdout)
-                    .map_err(|_| "提交 ID 无效")?
+                    .map_err(|_| tr("提交 ID 无效", "Invalid commit ID"))?
                     .trim();
                 if !is_oid(oid.as_bytes()) {
-                    return Err("提交 ID 无效".into());
+                    return Err(tr("提交 ID 无效", "Invalid commit ID").into());
                 }
                 cmd.arg(oid);
             }
@@ -199,7 +200,13 @@ pub fn recent_for_branch(
         let mut next = || {
             iter.next()
                 .map(|v| String::from_utf8_lossy(v).into_owned())
-                .ok_or_else(|| "Git 返回了不完整的提交记录".to_owned())
+                .ok_or_else(|| {
+                    tr(
+                        "Git 返回了不完整的提交记录",
+                        "Git returned an incomplete commit record",
+                    )
+                    .to_owned()
+                })
         };
         let oid = String::from_utf8_lossy(oid).into_owned();
         let refs = refs_by_oid.remove(&oid).unwrap_or_default();
@@ -322,7 +329,7 @@ fn read_commit_refs(root: &Path) -> HashMap<String, Vec<CommitRef>> {
 /// sorted by priority: current HEAD branch -> local branches -> remote branches -> tags.
 pub fn containing_refs(root: &Path, oid: &str) -> Result<Vec<CommitRef>, String> {
     if !is_oid(oid.as_bytes()) {
-        return Err("无效的提交 ID".into());
+        return Err(tr("无效的提交 ID", "Invalid commit ID").into());
     }
     let head_sym = read_command(root)
         .args(["symbolic-ref", "--quiet", "HEAD"])
@@ -419,7 +426,7 @@ pub(crate) fn diff_tree(root: &Path) -> Command {
 // Read the stored first parent. A shallow boundary must not be presented as a root commit.
 fn comparison(root: &Path, oid: &str) -> Result<Command, String> {
     if !is_oid(oid.as_bytes()) {
-        return Err("无效的提交 ID".into());
+        return Err(tr("无效的提交 ID", "Invalid commit ID").into());
     }
     let object = run(read_command(root).args(["cat-file", "commit", oid]))?;
     let parent = object
@@ -428,16 +435,17 @@ fn comparison(root: &Path, oid: &str) -> Result<Command, String> {
         .find_map(|line| line.strip_prefix(b"parent "));
     let mut cmd = diff_tree(root);
     if let Some(raw) = parent {
-        let parent = std::str::from_utf8(raw).map_err(|_| "父提交 ID 无效")?;
+        let parent = std::str::from_utf8(raw)
+            .map_err(|_| tr("父提交 ID 无效", "Invalid parent commit ID"))?;
         if !is_oid(parent.as_bytes()) {
-            return Err("父提交 ID 无效".into());
+            return Err(tr("父提交 ID 无效", "Invalid parent commit ID").into());
         }
         let exists = read_command(root)
             .args(["cat-file", "-e", parent])
             .output()
             .map_err(|e| e.to_string())?;
         if !exists.status.success() {
-            return Err("本地缺少父提交，无法比较这次变更（浅克隆或对象缺失）".into());
+            return Err(tr("本地缺少父提交，无法比较这次变更（浅克隆或对象缺失）", "The parent commit is missing locally, so this change cannot be compared (shallow clone or missing objects)").into());
         }
         cmd.arg(parent);
     }
@@ -466,7 +474,7 @@ fn read_commit_meta_batch(
     let mut bodies = BTreeMap::new();
     for oid in oids {
         if !is_oid(oid.as_bytes()) {
-            return Err("无效的提交 ID".into());
+            return Err(tr("无效的提交 ID", "Invalid commit ID").into());
         }
     }
     if oids.is_empty() {
@@ -582,7 +590,11 @@ fn empty_tree_oid(root: &Path) -> Result<String, String> {
     }
     let oid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     if !is_oid(oid.as_bytes()) {
-        return Err("无法计算空树对象 ID".into());
+        return Err(tr(
+            "无法计算空树对象 ID",
+            "Could not compute the empty tree object ID",
+        )
+        .into());
     }
     Ok(oid)
 }
@@ -717,7 +729,7 @@ pub fn changed_files_for_commits(
     cmd.args(["--name-status", "-z", "--stdin"]);
     let raw = run_with_stdin(&mut cmd, &stdin_data).map_err(|err| {
         if err.contains("bad object") || err.contains("Invalid revision") {
-            "本地缺少父提交，无法比较这次变更（浅克隆或对象缺失）".to_owned()
+            tr("本地缺少父提交，无法比较这次变更（浅克隆或对象缺失）", "The parent commit is missing locally, so this change cannot be compared (shallow clone or missing objects)").to_owned()
         } else {
             err
         }
@@ -812,9 +824,15 @@ fn parse_name_status_z(data: &[u8]) -> Result<Vec<ChangedFile>, String> {
     let mut result = Vec::new();
     while let Some(code) = iter.next() {
         let status = std::str::from_utf8(code)
-            .map_err(|_| "Git 文件状态无效")?
+            .map_err(|_| tr("Git 文件状态无效", "Invalid Git file status"))?
             .to_owned();
-        let mut next_path = || os_string(iter.next().ok_or("Git 文件路径缺失")?).map(PathBuf::from);
+        let mut next_path = || {
+            os_string(
+                iter.next()
+                    .ok_or(tr("Git 文件路径缺失", "Git file path is missing"))?,
+            )
+            .map(PathBuf::from)
+        };
         let first = next_path()?;
         let (path, previous_path) = if status.starts_with(['R', 'C']) {
             (next_path()?, Some(first))
@@ -849,11 +867,15 @@ fn file_pathspec(path: &Path) -> Result<OsString, String> {
     let mut spec = b":(top,glob)".to_vec();
     let mut parts = path.components().peekable();
     if parts.peek().is_none() {
-        return Err("文件路径为空".into());
+        return Err(tr("文件路径为空", "The file path is empty").into());
     }
     while let Some(component) = parts.next() {
         let Component::Normal(name) = component else {
-            return Err("文件路径必须位于工作树内".into());
+            return Err(tr(
+                "文件路径必须位于工作树内",
+                "The file path must be inside the worktree",
+            )
+            .into());
         };
         let last = parts.peek().is_none();
         for (index, &byte) in name.as_encoded_bytes().iter().enumerate() {
@@ -940,9 +962,15 @@ fn file_diff_from_with_stdin(
     if truncated {
         data.truncate(limit as usize);
         let notice = if full_context {
-            "\n… 差异较大，仅预览前 4 MiB …"
+            tr(
+                "\n… 差异较大，仅预览前 4 MiB …",
+                "\n… Large diff, previewing only the first 4 MiB …",
+            )
         } else {
-            "\n… 差异较大，仅预览前 512 KiB …"
+            tr(
+                "\n… 差异较大，仅预览前 512 KiB …",
+                "\n… Large diff, previewing only the first 512 KiB …",
+            )
         };
         data.extend_from_slice(notice.as_bytes());
     } else if !status.success() {
@@ -953,11 +981,15 @@ fn file_diff_from_with_stdin(
 
 fn verify_worktree_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
-        return Err("文件路径为空".into());
+        return Err(tr("文件路径为空", "The file path is empty").into());
     }
     for component in path.components() {
         if !matches!(component, Component::Normal(_)) {
-            return Err("文件路径必须位于工作树内".into());
+            return Err(tr(
+                "文件路径必须位于工作树内",
+                "The file path must be inside the worktree",
+            )
+            .into());
         }
     }
     Ok(())
@@ -971,7 +1003,7 @@ pub fn file_history(root: &Path, path: &Path) -> Result<Vec<Commit>, String> {
 /// List commits touching `path` (following renames) reachable from `revision` (`"HEAD"` or commit OID).
 pub fn file_history_at(root: &Path, revision: &str, path: &Path) -> Result<Vec<Commit>, String> {
     if revision != "HEAD" && !is_oid(revision.as_bytes()) {
-        return Err("无效的提交修订".into());
+        return Err(tr("无效的提交修订", "Invalid commit revision").into());
     }
     verify_worktree_path(path)?;
     let mut cmd = read_command(root);
@@ -997,7 +1029,13 @@ pub fn file_history_at(root: &Path, revision: &str, path: &Path) -> Result<Vec<C
         let mut next = || {
             iter.next()
                 .map(|v| String::from_utf8_lossy(v).into_owned())
-                .ok_or_else(|| "Git 返回了不完整的文件历史记录".to_owned())
+                .ok_or_else(|| {
+                    tr(
+                        "Git 返回了不完整的文件历史记录",
+                        "Git returned an incomplete file history",
+                    )
+                    .to_owned()
+                })
         };
         commits.push(Commit {
             oid: String::from_utf8_lossy(oid).into_owned(),
@@ -1018,7 +1056,7 @@ pub fn file_blame(root: &Path, revision: &str, path: &Path) -> Result<Vec<BlameL
     const MAX_BLAME_LINES: usize = 15_000;
     const MAX_BLAME_BYTES: usize = 16 * 1024 * 1024;
     if revision != "HEAD" && !is_oid(revision.as_bytes()) {
-        return Err("无效的提交修订".into());
+        return Err(tr("无效的提交修订", "Invalid commit revision").into());
     }
     verify_worktree_path(path)?;
     let mut cmd = read_command(root);
@@ -1138,7 +1176,7 @@ pub fn compare_revisions(
     to_oid: &str,
 ) -> Result<Vec<ChangedFile>, String> {
     if !is_oid(from_oid.as_bytes()) || !is_oid(to_oid.as_bytes()) {
-        return Err("无效的比较提交 ID".into());
+        return Err(tr("无效的比较提交 ID", "Invalid comparison commit ID").into());
     }
     let mut cmd = diff_tree(root);
     cmd.args([from_oid, to_oid]);
@@ -1163,7 +1201,7 @@ pub fn compare_file_diff_with_context(
     full_context: bool,
 ) -> Result<String, String> {
     if !is_oid(from_oid.as_bytes()) || !is_oid(to_oid.as_bytes()) {
-        return Err("无效的比较提交 ID".into());
+        return Err(tr("无效的比较提交 ID", "Invalid comparison commit ID").into());
     }
     let mut cmd = diff_tree(root);
     cmd.args([from_oid, to_oid]);
@@ -1172,7 +1210,7 @@ pub fn compare_file_diff_with_context(
 
 fn diff_working_tree_cmd(root: &Path, from_oid: &str) -> Result<Command, String> {
     if !is_oid(from_oid.as_bytes()) {
-        return Err("无效的比较提交 ID".into());
+        return Err(tr("无效的比较提交 ID", "Invalid comparison commit ID").into());
     }
     let mut cmd = read_command(root);
     cmd.args([
@@ -1210,7 +1248,7 @@ pub fn compare_working_tree_file_diff(
 /// Return all parents of `oid` in stored commit header order.
 pub(crate) fn commit_parents(root: &Path, oid: &str) -> Result<Vec<String>, String> {
     if !is_oid(oid.as_bytes()) {
-        return Err("无效的提交 ID".into());
+        return Err(tr("无效的提交 ID", "Invalid commit ID").into());
     }
     let object = run(read_command(root).args(["cat-file", "commit", oid]))?;
     let mut parents = Vec::new();
@@ -1219,9 +1257,10 @@ pub(crate) fn commit_parents(root: &Path, oid: &str) -> Result<Vec<String>, Stri
         .take_while(|line| !line.is_empty())
     {
         if let Some(raw) = line.strip_prefix(b"parent ") {
-            let parent = std::str::from_utf8(raw).map_err(|_| "父提交 ID 无效")?;
+            let parent = std::str::from_utf8(raw)
+                .map_err(|_| tr("父提交 ID 无效", "Invalid parent commit ID"))?;
             if !is_oid(parent.as_bytes()) {
-                return Err("父提交 ID 无效".into());
+                return Err(tr("父提交 ID 无效", "Invalid parent commit ID").into());
             }
             parents.push(parent.to_owned());
         }
@@ -1267,7 +1306,7 @@ pub fn file_diff_to_parent_with_context(
     full_context: bool,
 ) -> Result<String, String> {
     if !is_oid(parent_oid.as_bytes()) || !is_oid(oid.as_bytes()) {
-        return Err("无效的提交 ID".into());
+        return Err(tr("无效的提交 ID", "Invalid commit ID").into());
     }
     let mut cmd = diff_tree(root);
     cmd.args([parent_oid, oid]);
@@ -1321,7 +1360,7 @@ pub fn file_content_at_revision(
     path: &Path,
 ) -> Result<ProjectFileContent, String> {
     if !is_oid(oid.as_bytes()) {
-        return Err("无效的提交 ID".into());
+        return Err(tr("无效的提交 ID", "Invalid commit ID").into());
     }
     let spec = git_path_spec_arg(oid, path)?;
     // Check object size first to avoid buffering gigantic blobs.
@@ -1331,11 +1370,19 @@ pub fn file_content_at_revision(
         .output()
         .map_err(|e| e.to_string())?;
     if !size_out.status.success() {
-        return Err(format!(
-            "修订 {} 中不存在文件 {}",
-            oid.get(..8).unwrap_or(oid),
-            path.display()
-        ));
+        return Err(if is_zh() {
+            format!(
+                "修订 {} 中不存在文件 {}",
+                oid.get(..8).unwrap_or(oid),
+                path.display()
+            )
+        } else {
+            format!(
+                "Revision {} does not contain file {}",
+                oid.get(..8).unwrap_or(oid),
+                path.display()
+            )
+        });
     }
     let total_bytes: u64 = String::from_utf8_lossy(&size_out.stdout)
         .trim()
@@ -1481,9 +1528,15 @@ fn run_no_index_diff(
     if truncated {
         data.truncate(limit as usize);
         let notice = if full_context {
-            "\n… 差异较大，仅预览前 4 MiB …"
+            tr(
+                "\n… 差异较大，仅预览前 4 MiB …",
+                "\n… Large diff, previewing only the first 4 MiB …",
+            )
         } else {
-            "\n… 差异较大，仅预览前 512 KiB …"
+            tr(
+                "\n… 差异较大，仅预览前 512 KiB …",
+                "\n… Large diff, previewing only the first 512 KiB …",
+            )
         };
         data.extend_from_slice(notice.as_bytes());
     } else if !matches!(status.code(), Some(0 | 1)) {
@@ -1546,11 +1599,11 @@ pub fn diff_commit_file_with_local_with_context(
     full_context: bool,
 ) -> Result<LocalCompareDiff, String> {
     if oids.is_empty() {
-        return Err("未选择提交".into());
+        return Err(tr("未选择提交", "No commit selected").into());
     }
     for oid in oids {
         if !is_oid(oid.as_bytes()) {
-            return Err("无效的提交 ID".into());
+            return Err(tr("无效的提交 ID", "Invalid commit ID").into());
         }
     }
     verify_worktree_path(&file.path)?;
@@ -1561,7 +1614,7 @@ pub fn diff_commit_file_with_local_with_context(
     let (left_oid, left_path, fallback_path) = if use_before {
         let before_oid = if let Some(parent) = explicit_parent {
             if !is_oid(parent.as_bytes()) {
-                return Err("无效的父提交 ID".into());
+                return Err(tr("无效的父提交 ID", "Invalid parent commit ID").into());
             }
             Some(parent.to_owned())
         } else if oids.len() == 1 {
@@ -1648,12 +1701,23 @@ pub fn diff_commit_file_with_local_with_context(
         let oid = left_oid.as_deref().expect("left exists");
         let spec = git_path_spec_arg(oid, &left_path)?;
         let blob = read_blob_bounded(root, &spec, MAX_PREVIEW_BYTES)?;
-        let mut tmp_file =
-            tempfile::NamedTempFile::new().map_err(|e| format!("无法创建临时比较文件（{e}）"))?;
+        let mut tmp_file = tempfile::NamedTempFile::new().map_err(|e| {
+            if is_zh() {
+                format!("无法创建临时比较文件（{e}）")
+            } else {
+                format!("Could not create the temporary comparison file ({e})")
+            }
+        })?;
         tmp_file
             .write_all(&blob)
             .and_then(|_| tmp_file.flush())
-            .map_err(|e| format!("无法写入临时比较文件（{e}）"))?;
+            .map_err(|e| {
+                if is_zh() {
+                    format!("无法写入临时比较文件（{e}）")
+                } else {
+                    format!("Could not write the temporary comparison file ({e})")
+                }
+            })?;
         let right_arg = if right_exists {
             abs_local.as_path()
         } else {
@@ -1703,7 +1767,7 @@ pub(crate) fn build_files_patch_ordered(
     reverse_non_contiguous: bool,
 ) -> Result<String, String> {
     if oids.is_empty() || files.is_empty() {
-        return Err("未选择提交或文件".into());
+        return Err(tr("未选择提交或文件", "No commit or file selected").into());
     }
     let mut specs = Vec::new();
     let mut seen = HashSet::new();
@@ -1734,7 +1798,7 @@ pub(crate) fn build_files_patch_ordered(
     if oids.len() == 1 {
         let mut cmd = if let Some(parent) = explicit_parent {
             if !is_oid(parent.as_bytes()) {
-                return Err("无效的父提交 ID".into());
+                return Err(tr("无效的父提交 ID", "Invalid parent commit ID").into());
             }
             let mut c = diff_tree(root);
             c.args([parent, &oids[0]]);

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::SystemTime;
 
+use crate::i18n::{is_zh, tr};
 use crate::worktree::{
     SyncCounts, SyncSnapshot, SyncStatus, UpstreamConfig, UpstreamStatus, WorktreeTarget,
 };
@@ -293,7 +294,7 @@ const LOCAL_CHANGES_MAX_STDOUT_BYTES: usize = 2 * 1024 * 1024;
 /// 极速统计工作树本地未提交改动数（单进程、免锁、不递归子模块、跳过重命名探测、流式限读防 OOM）。
 pub fn read_local_changes_count(root: &Path) -> Result<LocalChangesCount, String> {
     if fs::symlink_metadata(root).is_err() || fs::symlink_metadata(root.join(".git")).is_err() {
-        return Err("无法访问 Git 工作树".into());
+        return Err(tr("无法访问 Git 工作树", "Could not access the Git worktree").into());
     }
     let mut command = read_command(root);
     command
@@ -309,9 +310,13 @@ pub fn read_local_changes_count(root: &Path) -> Result<LocalChangesCount, String
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|err| format!("无法运行 Git（{err}）"))?;
+    let mut child = command.spawn().map_err(|err| {
+        if is_zh() {
+            format!("无法运行 Git（{err}）")
+        } else {
+            format!("Could not run Git ({err})")
+        }
+    })?;
     let mut stdout = child.stdout.take().expect("piped Git stdout");
     let stderr = child.stderr.take().expect("piped Git stderr");
 
@@ -357,15 +362,26 @@ pub fn read_local_changes_count(root: &Path) -> Result<LocalChangesCount, String
         )
     });
 
-    let (status, stopped_early, bytes) =
-        read_res.map_err(|err| format!("无法运行 Git（{err}）"))?;
+    let (status, stopped_early, bytes) = read_res.map_err(|err| {
+        if is_zh() {
+            format!("无法运行 Git（{err}）")
+        } else {
+            format!("Could not run Git ({err})")
+        }
+    })?;
     if !stopped_early && !status.success() {
         let fake = Output {
             status,
             stdout: Vec::new(),
             stderr: err_bytes,
         };
-        return Err(failure("无法读取工作区改动状态", &fake));
+        return Err(failure(
+            tr(
+                "无法读取工作区改动状态",
+                "Could not read the working tree change status",
+            ),
+            &fake,
+        ));
     }
     Ok(parse_porcelain_v1_z_counts(&bytes))
 }
@@ -433,10 +449,18 @@ struct ResolvedRepoDirs {
 fn verify_and_resolve_dirs(root: &Path) -> Result<ResolvedRepoDirs, String> {
     // Fast 0-process rejection when the worktree root or its `.git` anchor disappeared.
     if fs::symlink_metadata(root).is_err() {
-        return Err(format!("无法访问 {}", root.display()));
+        return Err(if is_zh() {
+            format!("无法访问 {}", root.display())
+        } else {
+            format!("Could not access {}", root.display())
+        });
     }
     if fs::symlink_metadata(root.join(".git")).is_err() {
-        return Err("无法访问 Git 工作树（缺少 .git）".into());
+        return Err(tr(
+            "无法访问 Git 工作树（缺少 .git）",
+            "Could not access the Git worktree (.git is missing)",
+        )
+        .into());
     }
 
     let root_bytes = root.as_os_str().as_encoded_bytes();
@@ -449,12 +473,16 @@ fn verify_and_resolve_dirs(root: &Path) -> Result<ResolvedRepoDirs, String> {
                 "--git-common-dir",
                 "--git-dir",
             ]),
-            "无法访问 Git 工作树",
+            tr("无法访问 Git 工作树", "Could not access the Git worktree"),
         )?;
         if let Some(lines) = split_exact_lines::<3>(&output) {
             let actual_root = canonicalize(&PathBuf::from(os_string(lines[0])?))?;
             if actual_root != root {
-                return Err(format!("工作树根目录已变更为 {}", actual_root.display()));
+                return Err(if is_zh() {
+                    format!("工作树根目录已变更为 {}", actual_root.display())
+                } else {
+                    format!("The worktree root changed to {}", actual_root.display())
+                });
             }
             let common_dir = canonicalize(&PathBuf::from(os_string(lines[1])?))?;
             let git_dir = canonicalize(&PathBuf::from(os_string(lines[2])?))?;
@@ -469,11 +497,17 @@ fn verify_and_resolve_dirs(root: &Path) -> Result<ResolvedRepoDirs, String> {
     verify_root(root)?;
     let common_dir = canonical_path(&checked(
         read_command(root).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-        "无法读取 Git 公共目录",
+        tr(
+            "无法读取 Git 公共目录",
+            "Could not read the Git common directory",
+        ),
     )?)?;
     let git_dir = canonical_path(&checked(
         read_command(root).args(["rev-parse", "--absolute-git-dir"]),
-        "无法读取工作树的 Git 目录",
+        tr(
+            "无法读取工作树的 Git 目录",
+            "Could not read the worktree Git directory",
+        ),
     )?)?;
     Ok(ResolvedRepoDirs {
         git_dir,
@@ -543,13 +577,20 @@ pub fn fetch_upstream(snapshot: &SyncSnapshot) -> Result<FetchOutcome, String> {
     if config.remote == "." {
         return Ok(FetchOutcome::Local);
     }
-    let tracking_ref = tracking_ref.ok_or("上游没有对应的本地跟踪引用")?;
+    let tracking_ref = tracking_ref.ok_or(tr(
+        "上游没有对应的本地跟踪引用",
+        "The upstream has no matching local tracking ref",
+    ))?;
 
     let current = branch_details(root, branch_ref)?.and_then(|branch| branch.tracking);
     if !current.is_some_and(|(current_config, current_ref)| {
         current_config == *config && current_ref == *tracking_ref
     }) {
-        return Err("刷新发起后，上游配置或跟踪引用已变更".into());
+        return Err(tr(
+            "刷新发起后，上游配置或跟踪引用已变更",
+            "The upstream config or tracking ref changed after the refresh started",
+        )
+        .into());
     }
 
     let oid = fetch_ref(root, config, tracking_ref)?;
@@ -571,6 +612,27 @@ pub fn fetch_all_remotes_silent(snapshot: &SyncSnapshot) -> Result<FetchAllOutco
     fetch_all_remotes_inner(snapshot, false)
 }
 
+/// Extra `git fetch` options for fetches that run in the background (see `fetch_all_remotes_silent`).
+const BACKGROUND_FETCH_HARDENING: [&str; 16] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "protocol.https.allow=always",
+    "-c",
+    "protocol.http.allow=always",
+    "-c",
+    "protocol.ssh.allow=always",
+    "-c",
+    "protocol.file.allow=always",
+    // A repo's own `protocol.<name>.allow` beats `protocol.allow`, so name the command-running ones.
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "protocol.fd.allow=never",
+];
+
 fn fetch_all_remotes_inner(
     snapshot: &SyncSnapshot,
     write_fetch_head: bool,
@@ -586,7 +648,10 @@ fn fetch_all_remotes_inner(
 
     let remotes_raw = checked(
         read_command(root).arg("remote"),
-        "无法读取已配置的 Git 远端列表",
+        tr(
+            "无法读取已配置的 Git 远端列表",
+            "Could not read the configured Git remotes",
+        ),
     )?;
     let remotes: Vec<OsString> = remotes_raw
         .split_inclusive(|&byte| byte == b'\n')
@@ -647,6 +712,13 @@ fn fetch_all_remotes_inner(
 
     for remote in &remotes {
         let mut command = read_command(root);
+        if !write_fetch_head {
+            // Background fetches run without the user asking, so do not let repository config
+            // run local programs: skip hooks (e.g. reference-transaction) and allow only network
+            // transports, which blocks `file://`/local-path remotes whose `uploadpack` would run
+            // locally, `git://` (which honors `core.gitProxy`), and `ext::`.
+            command.args(BACKGROUND_FETCH_HARDENING);
+        }
         command.args([
             "-c",
             "http.lowSpeedLimit=1000",
@@ -668,7 +740,11 @@ fn fetch_all_remotes_inner(
         if !output.status.success() {
             let remote_name = remote.to_string_lossy();
             let detail = redact_urls_in_text(&failure(
-                &format!("无法从远端 {remote_name} 获取更新"),
+                &if is_zh() {
+                    format!("无法从远端 {remote_name} 获取更新")
+                } else {
+                    format!("Could not fetch updates from remote {remote_name}")
+                },
                 &output,
             ));
             warnings.push(detail);
@@ -712,10 +788,13 @@ fn fetch_all_remotes_inner(
     }
 
     if succeeded_remotes == 0 {
-        return Err(warnings
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| "无法从远端获取更新".into()));
+        return Err(warnings.into_iter().next().unwrap_or_else(|| {
+            tr(
+                "无法从远端获取更新",
+                "Could not fetch updates from the remote",
+            )
+            .into()
+        }));
     }
 
     let upstream = match configured_upstream {
@@ -837,7 +916,16 @@ fn git_command(path: &Path) -> Command {
         .env("SSH_ASKPASS", "")
         .env("SSH_ASKPASS_REQUIRE", "never")
         .stdin(Stdio::null())
-        .args(["--no-pager", "-c", "color.ui=false", "-C"])
+        // A repository's own `.git/config` can name an fsmonitor hook that Git runs on every
+        // `status`/`diff`. Disable it so simply opening an untrusted repository never runs code.
+        .args([
+            "--no-pager",
+            "-c",
+            "color.ui=false",
+            "-c",
+            "core.fsmonitor=false",
+            "-C",
+        ])
         .arg(crate::platform::git_path(path));
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         command.env(
@@ -851,7 +939,7 @@ fn git_command(path: &Path) -> Command {
 fn worktree_root(command: &mut Command) -> Result<PathBuf, String> {
     let output = checked(
         command.args(["rev-parse", "--show-toplevel"]),
-        "无法访问 Git 工作树",
+        tr("无法访问 Git 工作树", "Could not access the Git worktree"),
     )?;
     canonical_path(&output)
 }
@@ -859,7 +947,11 @@ fn worktree_root(command: &mut Command) -> Result<PathBuf, String> {
 pub(crate) fn verify_root(root: &Path) -> Result<(), String> {
     let actual = discover(root)?;
     if actual != root {
-        return Err(format!("工作树根目录已变更为 {}", actual.display()));
+        return Err(if is_zh() {
+            format!("工作树根目录已变更为 {}", actual.display())
+        } else {
+            format!("The worktree root changed to {}", actual.display())
+        });
     }
     Ok(())
 }
@@ -882,10 +974,13 @@ pub(crate) fn worktree_and_common(root: &Path) -> Result<(WorktreeIdentity, Path
     #[cfg(unix)]
     let filesystem_id = {
         use std::os::unix::fs::MetadataExt;
-        let stat = resolved
-            .git_dir
-            .metadata()
-            .map_err(|e| format!("无法辨识 Git 目录（{e}）"))?;
+        let stat = resolved.git_dir.metadata().map_err(|e| {
+            if is_zh() {
+                format!("无法辨识 Git 目录（{e}）")
+            } else {
+                format!("Could not identify the Git directory ({e})")
+            }
+        })?;
         (stat.dev(), stat.ino())
     };
     #[cfg(windows)]
@@ -899,7 +994,13 @@ pub(crate) fn worktree_and_common(root: &Path) -> Result<(WorktreeIdentity, Path
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(&resolved.git_dir)
             .and_then(|file| crate::platform::file_id(&file))
-            .map_err(|e| format!("无法辨识 Git 目录（{e}）"))?
+            .map_err(|e| {
+                if is_zh() {
+                    format!("无法辨识 Git 目录（{e}）")
+                } else {
+                    format!("Could not identify the Git directory ({e})")
+                }
+            })?
     };
     Ok((
         WorktreeIdentity {
@@ -917,8 +1018,13 @@ pub(crate) fn canonical_path(output: &[u8]) -> Result<PathBuf, String> {
 }
 
 fn canonicalize(path: &Path) -> Result<PathBuf, String> {
-    path.canonicalize()
-        .map_err(|err| format!("无法访问 {}（{err}）", path.display()))
+    path.canonicalize().map_err(|err| {
+        if is_zh() {
+            format!("无法访问 {}（{err}）", path.display())
+        } else {
+            format!("Could not access {} ({err})", path.display())
+        }
+    })
 }
 
 enum FastHead {
@@ -989,17 +1095,25 @@ fn read_status_fast(root: &Path, git_dir: &Path, common_dir: &Path) -> Result<Sy
                         head_oid: commit_oid(root, OsStr::new("HEAD"))?,
                     });
                 }
-                _ => return Err(failure("无法读取 HEAD", &head)),
+                _ => return Err(failure(tr("无法读取 HEAD", "Could not read HEAD"), &head)),
             }
         }
     };
     if !branch_ref.as_encoded_bytes().starts_with(b"refs/heads/") {
-        return Err("HEAD 没有指向有效的本地分支".into());
+        return Err(tr(
+            "HEAD 没有指向有效的本地分支",
+            "HEAD does not point to a valid local branch",
+        )
+        .into());
     }
 
     let Some(branch) = branch_details(root, &branch_ref)? else {
         if ref_exists(root, &branch_ref)? {
-            return Err("Git 未返回已存在的当前分支".into());
+            return Err(tr(
+                "Git 未返回已存在的当前分支",
+                "Git did not return an existing current branch",
+            )
+            .into());
         }
         let upstream = upstream_config(root, &branch_ref)?;
         return Ok(SyncStatus::UnbornBranch {
@@ -1034,7 +1148,10 @@ fn branch_details(root: &Path, branch_ref: &OsStr) -> Result<Option<BranchDetail
                 "--",
             ])
             .arg(branch_ref),
-        "无法读取分支或上游引用",
+        tr(
+            "无法读取分支或上游引用",
+            "Could not read branch or upstream refs",
+        ),
     )?;
     if output.is_empty() {
         return Ok(None);
@@ -1042,13 +1159,21 @@ fn branch_details(root: &Path, branch_ref: &OsStr) -> Result<Option<BranchDetail
 
     let fields: Vec<_> = line_content(&output)?.split(|&byte| byte == 0).collect();
     let [name, oid, object_type, tracking_ref, remote, merge_ref] = fields.as_slice() else {
-        return Err("Git 返回了无法解析的分支记录".into());
+        return Err(tr(
+            "Git 返回了无法解析的分支记录",
+            "Git returned a branch record that could not be parsed",
+        )
+        .into());
     };
     if *name != branch_ref.as_encoded_bytes() {
         return Ok(None);
     }
     if *object_type != b"commit" {
-        return Err("当前分支没有指向提交".into());
+        return Err(tr(
+            "当前分支没有指向提交",
+            "The current branch does not point to a commit",
+        )
+        .into());
     }
     let tracking = if tracking_ref.is_empty() {
         None
@@ -1130,7 +1255,7 @@ fn upstream_config(root: &Path, branch_ref: &OsStr) -> Result<Option<UpstreamCon
     let branch = branch_ref
         .as_encoded_bytes()
         .strip_prefix(b"refs/heads/")
-        .ok_or("无效的本地分支引用")?;
+        .ok_or(tr("无效的本地分支引用", "Invalid local branch ref"))?;
     let mut key = OsString::from("branch.");
     key.push(os_string(branch)?);
     let mut remote_key = key.clone();
@@ -1154,12 +1279,18 @@ pub(crate) fn config_values(root: &Path, key: &OsStr) -> Result<Vec<OsString>, S
         Some(0) => output
             .stdout
             .strip_suffix(b"\0")
-            .ok_or("Git 返回了无效的配置记录")?
+            .ok_or(tr(
+                "Git 返回了无效的配置记录",
+                "Git returned an invalid config record",
+            ))?
             .split(|&byte| byte == 0)
             .map(os_string)
             .collect(),
         Some(1) if output.stderr.is_empty() => Ok(Vec::new()),
-        _ => Err(failure("无法读取 Git 配置", &output)),
+        _ => Err(failure(
+            tr("无法读取 Git 配置", "Could not read Git config"),
+            &output,
+        )),
     }
 }
 
@@ -1170,7 +1301,7 @@ pub(crate) fn commit_oid(root: &Path, reference: &OsStr) -> Result<String, Strin
         read_command(root)
             .args(["rev-parse", "--verify", "--end-of-options"])
             .arg(revision),
-        "无法解析引用的提交",
+        tr("无法解析引用的提交", "Could not resolve the ref's commit"),
     )?;
     object_id(line_content(&output)?)
 }
@@ -1180,7 +1311,10 @@ fn exact_ref_oid(root: &Path, reference: &OsStr) -> Result<String, String> {
         read_command(root)
             .args(["show-ref", "--verify", "--hash", "--"])
             .arg(reference),
-        "无法解析确切的上游引用",
+        tr(
+            "无法解析确切的上游引用",
+            "Could not resolve the exact upstream ref",
+        ),
     )?;
     object_id(line_content(&output)?)
 }
@@ -1209,7 +1343,13 @@ pub(crate) fn ref_exists(root: &Path, reference: &OsStr) -> Result<bool, String>
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        _ => Err(failure("无法检查引用是否存在", &output)),
+        _ => Err(failure(
+            tr(
+                "无法检查引用是否存在",
+                "Could not check whether the ref exists",
+            ),
+            &output,
+        )),
     }
 }
 
@@ -1219,31 +1359,51 @@ fn compare(root: &Path, head: &str, upstream: &str) -> Result<SyncCounts, String
             .args(["rev-list", "--left-right", "--count"])
             .arg(format!("{head}...{upstream}"))
             .arg("--"),
-        "无法计算上游差异",
+        tr(
+            "无法计算上游差异",
+            "Could not compute the upstream difference",
+        ),
     )?;
     let mut counts = std::str::from_utf8(&output)
-        .map_err(|_| "Git 返回了无效的差异计数")?
+        .map_err(|_| {
+            tr(
+                "Git 返回了无效的差异计数",
+                "Git returned an invalid difference count",
+            )
+        })?
         .split_ascii_whitespace();
     let ahead = counts.next().and_then(|count| count.parse().ok());
     let behind = counts.next().and_then(|count| count.parse().ok());
     match (ahead, behind, counts.next()) {
         (Some(ahead), Some(behind), None) => Ok(SyncCounts::from_left_right(ahead, behind)),
-        _ => Err("Git 返回了无效的差异计数".into()),
+        _ => Err(tr(
+            "Git 返回了无效的差异计数",
+            "Git returned an invalid difference count",
+        )
+        .into()),
     }
 }
 
 fn fetch_ref(root: &Path, config: &UpstreamConfig, tracking_ref: &OsStr) -> Result<String, String> {
     // A local branch can become checked out while Git waits for the remote.
     if tracking_ref.as_encoded_bytes().starts_with(b"refs/heads/") {
-        return Err("Fetch 的目标是本地分支，无法安全更新".into());
+        return Err(tr(
+            "Fetch 的目标是本地分支，无法安全更新",
+            "The fetch target is a local branch, so it cannot be updated safely",
+        )
+        .into());
     }
     for reference in [config.merge_ref.as_os_str(), tracking_ref] {
         if !reference.as_encoded_bytes().starts_with(b"refs/") {
-            return Err("Fetch 需要完整的 Git 引用名".into());
+            return Err(tr(
+                "Fetch 需要完整的 Git 引用名",
+                "Fetch needs a full Git ref name",
+            )
+            .into());
         }
         checked(
             read_command(root).arg("check-ref-format").arg(reference),
-            "无效的 Fetch 引用",
+            tr("无效的 Fetch 引用", "Invalid fetch ref"),
         )?;
     }
 
@@ -1253,16 +1413,33 @@ fn fetch_ref(root: &Path, config: &UpstreamConfig, tracking_ref: &OsStr) -> Resu
         .args(["symbolic-ref", "--quiet", "--no-recurse"])
         .arg(tracking_ref))?;
     match symbolic.status.code() {
-        Some(0) => return Err("Fetch 的目标是符号引用，无法安全更新".into()),
+        Some(0) => {
+            return Err(tr(
+                "Fetch 的目标是符号引用，无法安全更新",
+                "The fetch target is a symbolic ref, so it cannot be updated safely",
+            )
+            .into());
+        }
         Some(1) => {}
-        _ => return Err(failure("无法检查 Fetch 的跟踪引用", &symbolic)),
+        _ => {
+            return Err(failure(
+                tr(
+                    "无法检查 Fetch 的跟踪引用",
+                    "Could not check the fetch tracking ref",
+                ),
+                &symbolic,
+            ));
+        }
     }
 
     checked(
         read_command(root)
             .args(["remote", "get-url", "--"])
             .arg(&config.remote),
-        "无法读取已配置的 Git 远端",
+        tr(
+            "无法读取已配置的 Git 远端",
+            "Could not read the configured Git remote",
+        ),
     )?;
     let refspec = fetch_refspec(root, config, tracking_ref)?;
     let mut command = read_command(root);
@@ -1304,13 +1481,23 @@ fn fetch_ref(root: &Path, config: &UpstreamConfig, tracking_ref: &OsStr) -> Resu
         excluded.push(suffix);
         command.arg(excluded);
     }
-    let output = checked(&mut command, "无法获取上游引用").map_err(|e| redact_urls_in_text(&e))?;
+    let output = checked(
+        &mut command,
+        tr("无法获取上游引用", "Could not fetch the upstream ref"),
+    )
+    .map_err(|e| redact_urls_in_text(&e))?;
 
     output
         .split_inclusive(|&byte| byte == b'\n')
         .filter_map(|line| line_content(line).ok())
         .find_map(|line| fetched_oid(line, tracking_ref))
-        .ok_or_else(|| "Git 没有确认已获取所选的上游引用".into())
+        .ok_or_else(|| {
+            tr(
+                "Git 没有确认已获取所选的上游引用",
+                "Git did not confirm that the selected upstream ref was fetched",
+            )
+            .into()
+        })
 }
 
 fn fetch_refspec(
@@ -1332,7 +1519,11 @@ fn fetch_refspec(
             .strip_prefix(b"^")
             .is_some_and(|pattern| refspec_match(pattern, source).is_some())
     }) {
-        return Err("远端的 Fetch 规则排除了该上游引用".into());
+        return Err(tr(
+            "远端的 Fetch 规则排除了该上游引用",
+            "The remote's fetch rules exclude this upstream ref",
+        )
+        .into());
     }
 
     let force = rules.iter().find_map(|rule| {
@@ -1382,7 +1573,9 @@ fn fetched_oid(line: &[u8], tracking_ref: &OsStr) -> Option<String> {
 }
 
 pub(crate) fn line_content(output: &[u8]) -> Result<&[u8], String> {
-    let line = output.strip_suffix(b"\n").ok_or("Git 返回了无效的输出")?;
+    let line = output
+        .strip_suffix(b"\n")
+        .ok_or(tr("Git 返回了无效的输出", "Git returned invalid output"))?;
     #[cfg(windows)]
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     Ok(line)
@@ -1390,7 +1583,11 @@ pub(crate) fn line_content(output: &[u8]) -> Result<&[u8], String> {
 
 pub(crate) fn os_string(bytes: &[u8]) -> Result<OsString, String> {
     if bytes.contains(&0) {
-        return Err("Git 输出含无效的空字符".into());
+        return Err(tr(
+            "Git 输出含无效的空字符",
+            "Git output contains an invalid null character",
+        )
+        .into());
     }
     #[cfg(unix)]
     {
@@ -1401,7 +1598,13 @@ pub(crate) fn os_string(bytes: &[u8]) -> Result<OsString, String> {
     {
         String::from_utf8(bytes.to_vec())
             .map(OsString::from)
-            .map_err(|_| "Git 输出含无法读取的路径或引用名".into())
+            .map_err(|_| {
+                tr(
+                    "Git 输出含无法读取的路径或引用名",
+                    "Git output contains a path or ref name that cannot be read",
+                )
+                .into()
+            })
     }
 }
 
@@ -1409,7 +1612,11 @@ pub(crate) fn object_id(bytes: &[u8]) -> Result<String, String> {
     if is_oid(bytes) {
         Ok(bytes.iter().map(|&byte| char::from(byte)).collect())
     } else {
-        Err("Git 返回了无效的对象 ID".into())
+        Err(tr(
+            "Git 返回了无效的对象 ID",
+            "Git returned an invalid object ID",
+        )
+        .into())
     }
 }
 
@@ -1418,9 +1625,13 @@ pub(crate) fn is_oid(bytes: &[u8]) -> bool {
 }
 
 pub(crate) fn run(command: &mut Command) -> Result<Output, String> {
-    command
-        .output()
-        .map_err(|err| format!("无法运行 Git（{err}）"))
+    command.output().map_err(|err| {
+        if is_zh() {
+            format!("无法运行 Git（{err}）")
+        } else {
+            format!("Could not run Git ({err})")
+        }
+    })
 }
 
 pub(crate) fn checked(command: &mut Command, task: &str) -> Result<Vec<u8>, String> {
@@ -1436,9 +1647,17 @@ pub(crate) fn failure(task: &str, output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let message = stderr.trim();
     if message.is_empty() {
-        format!("{task}（{}）", output.status)
+        if is_zh() {
+            format!("{task}（{}）", output.status)
+        } else {
+            format!("{task} ({})", output.status)
+        }
     } else {
-        format!("{task}（{message}）")
+        if is_zh() {
+            format!("{task}（{message}）")
+        } else {
+            format!("{task} ({message})")
+        }
     }
 }
 

@@ -237,20 +237,28 @@ impl DesktopView {
                 .child(div().flex_1().min_w_0().child(primary))
                 .when(enabled, |row| {
                     row.child(
-                        icon_button(("branch-more", index), Icon::More, &format!("{label} 操作"))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                cx.stop_propagation();
-                                view.replace_menu(
-                                    MenuKind::BranchActions {
-                                        snapshot: action_snapshot.clone(),
-                                        reference: action_ref.clone(),
-                                        name: action_name.clone(),
-                                        is_current,
-                                        occupied,
-                                    },
-                                    cx,
-                                );
-                            })),
+                        icon_button(
+                            ("branch-more", index),
+                            Icon::More,
+                            &if is_zh() {
+                                format!("{label} 操作")
+                            } else {
+                                format!("{label} actions")
+                            },
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            cx.stop_propagation();
+                            view.replace_menu(
+                                MenuKind::BranchActions {
+                                    snapshot: action_snapshot.clone(),
+                                    reference: action_ref.clone(),
+                                    name: action_name.clone(),
+                                    is_current,
+                                    occupied,
+                                },
+                                cx,
+                            );
+                        })),
                     )
                 })
                 .into_any_element();
@@ -541,7 +549,8 @@ impl DesktopView {
         if self.active_worktree() != Some(snapshot.worktree()) {
             return;
         }
-        let input = cx.new(|cx| TextField::new("分支名称", String::new(), false, cx));
+        let input =
+            cx.new(|cx| TextField::new(tr("分支名称", "Branch name"), String::new(), false, cx));
         self.open_confirmation(
             Dialog::NewBranch(BranchForm {
                 snapshot,
@@ -564,7 +573,13 @@ impl DesktopView {
             return;
         };
         if target.as_ref() != Some(form.snapshot.worktree()) {
-            form.error = Some("选中的仓库已变更，请重新打开分支菜单".into());
+            form.error = Some(
+                tr(
+                    "选中的仓库已变更，请重新打开分支菜单",
+                    "The selected repository changed. Reopen the branch menu.",
+                )
+                .into(),
+            );
             cx.notify();
             return;
         }
@@ -574,7 +589,7 @@ impl DesktopView {
         }
         let name = input.text().trim().to_owned();
         if name.is_empty() {
-            form.error = Some("请输入分支名称".into());
+            form.error = Some(tr("请输入分支名称", "Enter a branch name").into());
             form.input.focus_handle(cx).focus(window, cx);
             cx.notify();
             return;
@@ -602,7 +617,7 @@ impl DesktopView {
             .flex_col()
             .gap(px(10.))
             .on_action(cx.listener(|view, _: &Confirm, window, cx| view.create_branch(window, cx)))
-            .child(dialog_heading("新建分支"))
+            .child(dialog_heading(tr("新建分支", "New branch")))
             .child(review_detail(
                 tr("仓库", "Repository"),
                 githalo::platform::display_path(&form.snapshot.worktree().root)
@@ -615,7 +630,7 @@ impl DesktopView {
                 div()
                     .id("checkout-new-branch")
                     .role(Role::CheckBox)
-                    .aria_label("创建后切换")
+                    .aria_label(tr("创建后切换", "Switch after creating"))
                     .aria_toggled(if form.checkout {
                         Toggled::True
                     } else {
@@ -630,7 +645,7 @@ impl DesktopView {
                     .py(px(3.))
                     .focus_visible(|row| row.bg(rgb(theme().hover)))
                     .child(check_indicator(form.checkout))
-                    .child("创建后切换")
+                    .child(tr("创建后切换", "Switch after creating"))
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(Overlay::Dialog(Dialog::NewBranch(form))) = &mut view.overlay {
                             form.checkout = !form.checkout;
@@ -646,9 +661,9 @@ impl DesktopView {
             .child(self.review_buttons(
                 "create-branch",
                 if form.checkout {
-                    "创建并切换"
+                    tr("创建并切换", "Create and switch")
                 } else {
-                    "创建分支"
+                    tr("创建分支", "Create branch")
                 },
                 enabled,
                 Self::create_branch,
@@ -670,7 +685,17 @@ impl DesktopView {
             return;
         }
         let initial = current_upstream.clone().unwrap_or_default();
-        let input = cx.new(|cx| TextField::new("远端分支（如 origin/main）", initial, true, cx));
+        let input = cx.new(|cx| {
+            TextField::new(
+                tr(
+                    "远端分支（如 origin/main）",
+                    "Remote branch (e.g. origin/main)",
+                ),
+                initial,
+                true,
+                cx,
+            )
+        });
         self.open_confirmation(
             Dialog::SetUpstream(SetUpstreamForm {
                 snapshot,
@@ -760,7 +785,7 @@ impl DesktopView {
             _ if loading => div()
                 .text_size(px(11.5))
                 .text_color(rgb(theme().subtle))
-                .child("正在读取远端跟踪分支…")
+                .child(tr("正在读取远端跟踪分支…", "Loading remote branches…"))
                 .into_any_element(),
             Some(list) if !list.is_empty() => {
                 let input_entity = form.input.clone();
@@ -799,7 +824,10 @@ impl DesktopView {
             _ => div()
                 .text_size(px(11.5))
                 .text_color(rgb(theme().subtle))
-                .child("尚未发现远端跟踪分支（可先执行 Fetch 或手动输入 remote/branch）")
+                .child(tr(
+                    "尚未发现远端跟踪分支（可先执行 Fetch 或手动输入 remote/branch）",
+                    "No remote branches found. Fetch first or type remote/branch.",
+                ))
                 .into_any_element(),
         };
 
@@ -811,13 +839,19 @@ impl DesktopView {
             .on_action(
                 cx.listener(|view, _: &Confirm, window, cx| view.confirm_set_upstream(window, cx)),
             )
-            .child(dialog_heading("设置分支上游跟踪"))
-            .child(review_detail("本地分支", form.branch_name.clone()))
+            .child(dialog_heading(tr(
+                "设置分支上游跟踪",
+                "Set upstream branch",
+            )))
             .child(review_detail(
-                "当前上游",
+                tr("本地分支", "Local branch"),
+                form.branch_name.clone(),
+            ))
+            .child(review_detail(
+                tr("当前上游", "Current upstream"),
                 form.current_upstream
                     .clone()
-                    .unwrap_or_else(|| "未设置".into()),
+                    .unwrap_or_else(|| tr("未设置", "Not set").into()),
             ))
             .child(
                 div()
@@ -828,7 +862,10 @@ impl DesktopView {
                         div()
                             .text_size(px(11.5))
                             .text_color(rgb(theme().muted))
-                            .child("目标上游分支（点击下方候选快速填入或手动输入）"),
+                            .child(tr(
+                                "目标上游分支（点击下方候选快速填入或手动输入）",
+                                "Upstream branch (pick a suggestion below or type one)",
+                            )),
                     )
                     .child(form.input.clone())
                     .child(branch_chips),
@@ -845,37 +882,44 @@ impl DesktopView {
                     .gap(px(8.))
                     .when(has_upstream, |row| {
                         row.child(
-                            danger_button("unset-upstream-btn", "解除上游", enabled).when(
+                            danger_button(
+                                "unset-upstream-btn",
+                                tr("解除上游", "Unset upstream"),
                                 enabled,
-                                |btn| {
-                                    btn.on_click(cx.listener(move |view, _, window, cx| {
-                                        view.close_overlay(window, cx);
-                                        view.dispatch_repo_op(
-                                            RepoOpAction::SetBranchUpstream {
-                                                snapshot: unset_snap.clone(),
-                                                reference: unset_ref.clone(),
-                                                upstream: None,
-                                            },
-                                            cx,
-                                        );
-                                    }))
-                                },
-                            ),
+                            )
+                            .when(enabled, |btn| {
+                                btn.on_click(cx.listener(move |view, _, window, cx| {
+                                    view.close_overlay(window, cx);
+                                    view.dispatch_repo_op(
+                                        RepoOpAction::SetBranchUpstream {
+                                            snapshot: unset_snap.clone(),
+                                            reference: unset_ref.clone(),
+                                            upstream: None,
+                                        },
+                                        cx,
+                                    );
+                                }))
+                            }),
                         )
                     })
                     .child(div().flex_1())
-                    .child(text_button("cancel-set-upstream", "取消", false).on_click(
-                        cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                    ))
                     .child(
-                        command_button("confirm-set-upstream", "保存上游", true, enabled).when(
-                            enabled,
-                            |btn| {
-                                btn.on_click(cx.listener(|view, _, window, cx| {
-                                    view.confirm_set_upstream(window, cx);
-                                }))
-                            },
+                        text_button("cancel-set-upstream", tr("取消", "Cancel"), false).on_click(
+                            cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
                         ),
+                    )
+                    .child(
+                        command_button(
+                            "confirm-set-upstream",
+                            tr("保存上游", "Save upstream"),
+                            true,
+                            enabled,
+                        )
+                        .when(enabled, |btn| {
+                            btn.on_click(cx.listener(|view, _, window, cx| {
+                                view.confirm_set_upstream(window, cx);
+                            }))
+                        }),
                     ),
             )
     }
@@ -1156,20 +1200,26 @@ impl DesktopView {
                         .flex_col()
                         .gap(px(8.))
                         .child(review_detail(
-                            "本地分支",
+                            tr("本地分支", "Local branch"),
                             branch_label(
                                 preview.head.branch_ref.as_deref(),
                                 preview.head.oid.as_deref(),
                             ),
                         ))
-                        .child(review_detail("提交范围", scope.clone()))
-                        .child(review_detail("提交说明", message.clone()))
-                        .child(review_detail("变更文件", files))
+                        .child(review_detail(tr("提交范围", "Commit range"), scope.clone()))
+                        .child(review_detail(
+                            tr("提交说明", "Commit message"),
+                            message.clone(),
+                        ))
+                        .child(review_detail(tr("变更文件", "Changed files"), files))
                         .child(
                             div()
                                 .id("commit-push-after-toggle")
                                 .role(Role::CheckBox)
-                                .aria_label("提交完成后立即打开 Push 确认")
+                                .aria_label(tr(
+                                    "提交完成后立即打开 Push 确认",
+                                    "Open push review right after committing",
+                                ))
                                 .aria_toggled(if push_after {
                                     Toggled::True
                                 } else {
@@ -1184,7 +1234,10 @@ impl DesktopView {
                                 .py(px(4.))
                                 .hover(|s| s.bg(rgb(theme().hover)))
                                 .child(check_indicator(push_after))
-                                .child("提交完成后立即打开 Push 预览（Commit & Push）")
+                                .child(tr(
+                                    "提交完成后立即打开 Push 预览（Commit & Push）",
+                                    "Open push preview after committing (Commit & Push)",
+                                ))
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     if let Some(Overlay::Dialog(Dialog::GitReview {
                                         kind: ReviewDialog::Commit { push_after },
@@ -1237,13 +1290,25 @@ impl DesktopView {
             },
             None => {
                 let (message, color) = if !current {
-                    ("选中的仓库已变更，请重新选择操作", theme().error)
+                    (
+                        tr(
+                            "选中的仓库已变更，请重新选择操作",
+                            "The selected repository changed. Choose the action again.",
+                        ),
+                        theme().error,
+                    )
                 } else if daily.preparing {
-                    ("正在读取操作预览…", theme().subtle)
+                    (tr("正在读取操作预览…", "Loading preview…"), theme().subtle)
                 } else if let Some(error) = &daily.error {
                     (error.as_str(), theme().error)
                 } else {
-                    ("预览已更新，请重新选择操作", theme().subtle)
+                    (
+                        tr(
+                            "预览已更新，请重新选择操作",
+                            "The preview was updated. Choose the action again.",
+                        ),
+                        theme().subtle,
+                    )
                 };
                 div().text_color(rgb(color)).child(message.to_owned())
             }
@@ -1701,16 +1766,24 @@ impl DesktopView {
                             .items_center()
                             .gap(px(8.))
                             .child(pill(
-                                format!("上界 {}", oid.get(..8).unwrap_or(oid)),
+                                if is_zh() {
+                                    format!("上界 {}", oid.get(..8).unwrap_or(oid))
+                                } else {
+                                    format!("Up to {}", oid.get(..8).unwrap_or(oid))
+                                },
                                 theme().card,
                                 theme().accent_border,
                                 theme().link,
                             ))
                             .child(
-                                elide(format!("仅推送至提交：{subject}"))
-                                    .flex_1()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(theme().text)),
+                                elide(if is_zh() {
+                                    format!("仅推送至提交：{subject}")
+                                } else {
+                                    format!("Push only up to commit: {subject}")
+                                })
+                                .flex_1()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme().text)),
                             ),
                     );
                 }
@@ -1719,7 +1792,10 @@ impl DesktopView {
                         div()
                             .id("push-force-with-lease")
                             .role(Role::CheckBox)
-                            .aria_label("安全强制推送（--force-with-lease）")
+                            .aria_label(tr(
+                                "安全强制推送（--force-with-lease）",
+                                "Safe force push (--force-with-lease)",
+                            ))
                             .aria_toggled(if force { Toggled::True } else { Toggled::False })
                             .tab_index(0)
                             .mt(px(4.))
@@ -1980,8 +2056,14 @@ pub(super) fn branch_label(reference: Option<&OsStr>, oid: Option<&str>) -> Stri
         .map(|reference| reference.to_string_lossy().into_owned())
         .unwrap_or_else(|| {
             oid.map_or_else(
-                || "分离 HEAD".into(),
-                |oid| format!("分离 HEAD （{}）", oid.get(..8).unwrap_or(oid)),
+                || tr("分离 HEAD", "Detached HEAD").into(),
+                |oid| {
+                    if is_zh() {
+                        format!("分离 HEAD （{}）", oid.get(..8).unwrap_or(oid))
+                    } else {
+                        format!("Detached HEAD ({})", oid.get(..8).unwrap_or(oid))
+                    }
+                },
             )
         })
 }

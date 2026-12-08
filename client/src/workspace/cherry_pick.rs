@@ -9,6 +9,7 @@ use crate::{
         self, CherryPickAbortOutcome, CherryPickOptions, CherryPickOutcome, CherryPickPreview,
         CherryPickStatus,
     },
+    i18n::{is_zh, tr},
     worktree::WorktreeTarget,
 };
 
@@ -109,11 +110,17 @@ impl Workspace {
             CherryPickAction::CancelPreview => self.cancel_cherry_pick_preview(),
             CherryPickAction::Prepare { target, oid } => {
                 if self.current_target().as_ref() != Some(&target) {
-                    self.daily_error("操作目标已改变，请在当前工作树重新选择提交");
+                    self.daily_error(tr(
+                        "操作目标已改变，请在当前工作树重新选择提交",
+                        "The target changed. Select the commit again in the current worktree",
+                    ));
                     return;
                 }
                 if self.writing(target.id) {
-                    self.daily_error("此工作树的 Git 操作仍在进行");
+                    self.daily_error(tr(
+                        "此工作树的 Git 操作仍在进行",
+                        "A Git operation is still running in this worktree",
+                    ));
                     return;
                 }
                 self.cancel_cherry_pick_preview();
@@ -138,11 +145,17 @@ impl Workspace {
                     .filter(|_| self.cherry_pick.preview_id == preview_id)
                     .cloned()
                 else {
-                    self.daily_error("Cherry-pick 预览已过期，请重新选择提交");
+                    self.daily_error(tr(
+                        "Cherry-pick 预览已过期，请重新选择提交",
+                        "The Cherry-pick preview is out of date. Select the commit again",
+                    ));
                     return;
                 };
                 if self.current_target().as_ref() != Some(preview.worktree()) {
-                    self.daily_error("工作树已变更，请重新核对 Cherry-pick 目标");
+                    self.daily_error(tr(
+                        "工作树已变更，请重新核对 Cherry-pick 目标",
+                        "The worktree changed. Check the Cherry-pick target again",
+                    ));
                     return;
                 }
                 let target = preview.worktree().clone();
@@ -150,11 +163,11 @@ impl Workspace {
                 self.write(target, move || {
                     let message = match cherry_pick::execute(&preview, &options)? {
                         CherryPickOutcome::Applied { new_head_oid } => {
-                            format!(
-                                "已 Cherry-pick {}，新提交 {}",
+                            if is_zh() { format!("已 Cherry-pick {}，新提交 {}",
                                 short_oid(&preview.commit().oid),
-                                short_oid(&new_head_oid)
-                            )
+                                short_oid(&new_head_oid)) } else { format!("Cherry-picked {}, new commit {}",
+                                short_oid(&preview.commit().oid),
+                                short_oid(&new_head_oid)) }
                         }
                         CherryPickOutcome::Stopped { status, .. } => {
                             if !status.conflicts().is_empty() {
@@ -163,21 +176,19 @@ impl Workspace {
                                     .iter()
                                     .map(|p| p.display().to_string())
                                     .collect();
-                                format!(
-                                    "Cherry-pick 遇到冲突（{} 个文件：{}），请解决冲突后继续或中止",
+                                if is_zh() { format!("Cherry-pick 遇到冲突（{} 个文件：{}），请解决冲突后继续或中止",
                                     names.len(),
-                                    names.join("、")
-                                )
+                                    names.join(tr("、", ", "))) } else { format!("Cherry-pick hit conflicts ({} files: {}). Resolve them, then continue or abort",
+                                    names.len(),
+                                    names.join(tr("、", ", "))) }
                             } else if status.is_empty_commit() {
-                                format!(
-                                    "Cherry-pick {} 未产生新变更（空提交），可选择中止",
-                                    short_oid(status.cherry_pick_head())
-                                )
+                                if is_zh() { format!("Cherry-pick {} 未产生新变更（空提交），可选择中止",
+                                    short_oid(status.cherry_pick_head())) } else { format!("Cherry-pick {} made no changes (empty commit). You can abort",
+                                    short_oid(status.cherry_pick_head())) }
                             } else {
-                                format!(
-                                    "Cherry-pick {} 已暂停，请检查状态后继续或中止",
-                                    short_oid(status.cherry_pick_head())
-                                )
+                                if is_zh() { format!("Cherry-pick {} 已暂停，请检查状态后继续或中止",
+                                    short_oid(status.cherry_pick_head())) } else { format!("Cherry-pick {} is paused. Check the state, then continue or abort",
+                                    short_oid(status.cherry_pick_head())) }
                             }
                         }
                     };
@@ -190,11 +201,17 @@ impl Workspace {
                 append_source,
             } => {
                 if self.current_target().as_ref() != Some(&target) {
-                    self.daily_error("工作树已变更，请重新核对 Cherry-pick 目标");
+                    self.daily_error(tr(
+                        "工作树已变更，请重新核对 Cherry-pick 目标",
+                        "The worktree changed. Check the Cherry-pick target again",
+                    ));
                     return;
                 }
                 if self.writing(target.id) {
-                    self.daily_error("此工作树的 Git 操作仍在进行");
+                    self.daily_error(tr(
+                        "此工作树的 Git 操作仍在进行",
+                        "A Git operation is still running in this worktree",
+                    ));
                     return;
                 }
                 self.cancel_cherry_pick_preview();
@@ -206,10 +223,9 @@ impl Workspace {
                         &oids_oldest_first,
                         append_source,
                     )? {
-                        CherryPickOutcome::Applied { new_head_oid } => format!(
-                            "已批量 Cherry-pick {count} 条提交，当前 HEAD {}",
-                            short_oid(&new_head_oid)
-                        ),
+                        CherryPickOutcome::Applied { new_head_oid } => if is_zh() { format!("已批量 Cherry-pick {count} 条提交，当前 HEAD {}",
+                            short_oid(&new_head_oid)) } else { format!("Cherry-picked {count} commits, HEAD is now {}",
+                            short_oid(&new_head_oid)) },
                         CherryPickOutcome::Stopped { status, .. } => {
                             if !status.conflicts().is_empty() {
                                 let names: Vec<_> = status
@@ -217,22 +233,21 @@ impl Workspace {
                                     .iter()
                                     .map(|p| p.display().to_string())
                                     .collect();
-                                format!(
-                                    "批量 Cherry-pick 在 {} 遇到冲突（{} 个文件：{}），请解决冲突后继续或中止",
+                                if is_zh() { format!("批量 Cherry-pick 在 {} 遇到冲突（{} 个文件：{}），请解决冲突后继续或中止",
                                     short_oid(status.cherry_pick_head()),
                                     names.len(),
-                                    names.join("、")
-                                )
+                                    names.join(tr("、", ", "))) } else { format!("Batch Cherry-pick hit conflicts at {} ({} files: {}). Resolve them, then continue or abort",
+                                    short_oid(status.cherry_pick_head()),
+                                    names.len(),
+                                    names.join(tr("、", ", "))) }
                             } else if status.is_empty_commit() {
-                                format!(
-                                    "批量 Cherry-pick 在 {} 未产生新变更（空提交），可选择中止",
-                                    short_oid(status.cherry_pick_head())
-                                )
+                                if is_zh() { format!("批量 Cherry-pick 在 {} 未产生新变更（空提交），可选择中止",
+                                    short_oid(status.cherry_pick_head())) } else { format!("Batch Cherry-pick made no changes at {} (empty commit). You can abort",
+                                    short_oid(status.cherry_pick_head())) }
                             } else {
-                                format!(
-                                    "批量 Cherry-pick 在 {} 已暂停，请检查状态后继续或中止",
-                                    short_oid(status.cherry_pick_head())
-                                )
+                                if is_zh() { format!("批量 Cherry-pick 在 {} 已暂停，请检查状态后继续或中止",
+                                    short_oid(status.cherry_pick_head())) } else { format!("Batch Cherry-pick is paused at {}. Check the state, then continue or abort",
+                                    short_oid(status.cherry_pick_head())) }
                             }
                         }
                     };
@@ -241,31 +256,46 @@ impl Workspace {
             }
             CherryPickAction::MarkResolved { status, path } => {
                 if self.cherry_pick.loading || !self.current_cherry_pick_status(&status) {
-                    self.daily_error("Cherry-pick 状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "Cherry-pick 状态已变化，请刷新后再试",
+                        "The Cherry-pick state changed. Refresh and try again",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 let label = path.display().to_string();
                 self.write(target, move || {
                     cherry_pick::mark_resolved(&status, &path)?;
-                    Ok(Effect::IndexChanged(format!(
-                        "已标记冲突文件已解决：{label}"
-                    )))
+                    Ok(Effect::IndexChanged(if is_zh() {
+                        format!("已标记冲突文件已解决：{label}")
+                    } else {
+                        format!("Marked the conflict file as resolved: {label}")
+                    }))
                 });
             }
             CherryPickAction::Continue { status } => {
                 if self.cherry_pick.loading || !self.current_cherry_pick_status(&status) {
-                    self.daily_error("Cherry-pick 状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "Cherry-pick 状态已变化，请刷新后再试",
+                        "The Cherry-pick state changed. Refresh and try again",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 self.write(target, move || {
                     let message = match cherry_pick::continue_pick(&status)? {
                         CherryPickOutcome::Applied { new_head_oid } => {
-                            format!(
-                                "已继续完成 Cherry-pick，新提交 {}",
-                                short_oid(&new_head_oid)
-                            )
+                            if is_zh() {
+                                format!(
+                                    "已继续完成 Cherry-pick，新提交 {}",
+                                    short_oid(&new_head_oid)
+                                )
+                            } else {
+                                format!(
+                                    "Cherry-pick continued, new commit {}",
+                                    short_oid(&new_head_oid)
+                                )
+                            }
                         }
                         CherryPickOutcome::Stopped { status: next, .. } => {
                             if !next.conflicts().is_empty() {
@@ -274,16 +304,31 @@ impl Workspace {
                                     .iter()
                                     .map(|p| p.display().to_string())
                                     .collect();
-                                format!(
-                                    "下一条 Cherry-pick 遇到冲突（{} 个文件：{}）",
-                                    names.len(),
-                                    names.join("、")
-                                )
+                                if is_zh() {
+                                    format!(
+                                        "下一条 Cherry-pick 遇到冲突（{} 个文件：{}）",
+                                        names.len(),
+                                        names.join(tr("、", ", "))
+                                    )
+                                } else {
+                                    format!(
+                                        "The next Cherry-pick hit conflicts ({} files: {})",
+                                        names.len(),
+                                        names.join(tr("、", ", "))
+                                    )
+                                }
                             } else {
-                                format!(
-                                    "Cherry-pick {} 仍处于暂停状态",
-                                    short_oid(next.cherry_pick_head())
-                                )
+                                if is_zh() {
+                                    format!(
+                                        "Cherry-pick {} 仍处于暂停状态",
+                                        short_oid(next.cherry_pick_head())
+                                    )
+                                } else {
+                                    format!(
+                                        "Cherry-pick {} is still paused",
+                                        short_oid(next.cherry_pick_head())
+                                    )
+                                }
                             }
                         }
                     };
@@ -292,17 +337,21 @@ impl Workspace {
             }
             CherryPickAction::Abort { status } => {
                 if self.cherry_pick.loading || !self.current_cherry_pick_status(&status) {
-                    self.daily_error("Cherry-pick 状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "Cherry-pick 状态已变化，请刷新后再试",
+                        "The Cherry-pick state changed. Refresh and try again",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 self.write(target, move || {
                     let CherryPickAbortOutcome::Aborted { head_oid } =
                         cherry_pick::abort_pick(&status)?;
-                    Ok(Effect::Changed(format!(
-                        "已中止 Cherry-pick，恢复至 {}",
-                        short_oid(&head_oid)
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已中止 Cherry-pick，恢复至 {}", short_oid(&head_oid))
+                    } else {
+                        format!("Aborted Cherry-pick, restored to {}", short_oid(&head_oid))
+                    }))
                 });
             }
         }

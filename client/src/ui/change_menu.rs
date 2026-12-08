@@ -3151,10 +3151,14 @@ impl DesktopView {
             .take(5)
             .map(|f| f.path.display().to_string())
             .collect::<Vec<_>>()
-            .join("、");
+            .join(if is_zh() { "、" } else { ", " });
         let more = form.files.len().saturating_sub(5);
         let files_line = if more > 0 {
-            format!("{file_preview} 等 {} 个文件", form.files.len())
+            if is_zh() {
+                format!("{file_preview} 等 {} 个文件", form.files.len())
+            } else {
+                format!("{file_preview} and {} files", form.files.len())
+            }
         } else {
             file_preview
         };
@@ -3753,7 +3757,11 @@ impl DesktopView {
                         view.notice = Some(msg);
                     }
                     Err(e) => {
-                        let msg = format!("无法写入补丁文件（{e}）");
+                        let msg = if is_zh() {
+                            format!("无法写入补丁文件（{e}）")
+                        } else {
+                            format!("Could not write the patch file ({e})")
+                        };
                         if let Some(Overlay::Dialog(Dialog::CreatePatch(d))) = &mut view.overlay {
                             d.error = Some(msg);
                         }

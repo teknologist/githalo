@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::is_zh;
 use crate::{history, project_files};
 
 impl Workspace {
@@ -200,7 +201,11 @@ impl Workspace {
     pub(super) fn apply_history(&mut self, result: Result<Vec<Commit>, String>) {
         self.history_loading = false;
         let commits = result.unwrap_or_else(|e| {
-            self.message = Some(format!("无法读取提交历史（{e}）"));
+            self.message = Some(if is_zh() {
+                format!("无法读取提交历史（{e}）")
+            } else {
+                format!("Could not read the commit history ({e})")
+            });
             vec![]
         });
         let existing_set: std::collections::HashSet<&str> =
@@ -364,7 +369,11 @@ impl Workspace {
                 self.selected_commit_bodies.clear();
                 self.changes_contiguous = true;
                 self.parent_changes.clear();
-                self.message = Some(format!("无法读取所选提交的变更（{e}）"));
+                self.message = Some(if is_zh() {
+                    format!("无法读取所选提交的变更（{e}）")
+                } else {
+                    format!("Could not read the changes of the selected commit ({e})")
+                });
             }
         }
     }

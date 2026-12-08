@@ -1089,8 +1089,22 @@ impl DesktopView {
                         PathOperation::Add(_) => {}
                     },
                     Ok(Ok(None)) => {}
-                    Ok(Err(error)) => view.notice = Some(format!("目录选择失败：{error}")),
-                    Err(_) => view.notice = Some("目录选择器已关闭，请重试".into()),
+                    Ok(Err(error)) => {
+                        view.notice = Some(if is_zh() {
+                            format!("目录选择失败：{error}")
+                        } else {
+                            format!("Could not choose the folder: {error}")
+                        })
+                    }
+                    Err(_) => {
+                        view.notice = Some(
+                            tr(
+                                "目录选择器已关闭，请重试",
+                                "The folder picker was closed. Try again.",
+                            )
+                            .into(),
+                        )
+                    }
                 }
                 cx.notify();
             });
@@ -1112,7 +1126,7 @@ impl DesktopView {
                     .find(|row| row.id == Some(group))
             })
             .map_or_else(String::new, |row| row.name.clone());
-        let input = cx.new(|cx| TextField::new("分组名称", name, true, cx));
+        let input = cx.new(|cx| TextField::new(tr("分组名称", "Group name"), name, true, cx));
         self.close_popup_menu(cx);
         self.remember_focus(window, cx);
         input.focus_handle(cx).focus(window, cx);
@@ -1152,7 +1166,7 @@ impl DesktopView {
         }
         let name = field.text().trim().to_string();
         if name.is_empty() {
-            *error = Some("请输入分组名称".into());
+            *error = Some(tr("请输入分组名称", "Enter a group name").into());
             input.focus_handle(cx).focus(window, cx);
             cx.notify();
             return;

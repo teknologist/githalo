@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
+use crate::i18n::{is_zh, tr};
 use crate::worktree::{SyncCounts, UpstreamConfig, WorktreeId, WorktreeTarget};
 
 const SCHEMA_VERSION: i64 = 3;
@@ -148,20 +149,52 @@ impl fmt::Display for RegistryError {
         match self {
             Self::Sqlite(error) => error.fmt(f),
             Self::UnsupportedSchema(version) => {
-                write!(f, "当前客户端无法读取仓库登记库的版本 {version}")
+                if is_zh() {
+                    write!(f, "当前客户端无法读取仓库登记库的版本 {version}")
+                } else {
+                    write!(
+                        f,
+                        "This client cannot read repository registry version {version}"
+                    )
+                }
             }
-            Self::EmptyGroupName => f.write_str("请输入分组名称"),
-            Self::UnknownGroup(group) => write!(f, "分组 {} 已被移除", group.get()),
+            Self::EmptyGroupName => f.write_str(tr("请输入分组名称", "Enter a group name")),
+            Self::UnknownGroup(group) => {
+                if is_zh() {
+                    write!(f, "分组 {} 已被移除", group.get())
+                } else {
+                    write!(f, "Group {} was removed", group.get())
+                }
+            }
             Self::UnknownWorktree(worktree) => {
-                write!(f, "工作树登记 {} 已被移除", worktree.get())
+                if is_zh() {
+                    write!(f, "工作树登记 {} 已被移除", worktree.get())
+                } else {
+                    write!(f, "Worktree registration {} was removed", worktree.get())
+                }
             }
             Self::RelativeWorktreeRoot(path) => {
-                write!(f, "工作树根目录需要绝对路径（{}）", path.display())
+                if is_zh() {
+                    write!(f, "工作树根目录需要绝对路径（{}）", path.display())
+                } else {
+                    write!(
+                        f,
+                        "The worktree root must be an absolute path ({})",
+                        path.display()
+                    )
+                }
             }
             Self::WorktreeRootInUse(path) => {
-                write!(f, "工作树 {} 已登记", path.display())
+                if is_zh() {
+                    write!(f, "工作树 {} 已登记", path.display())
+                } else {
+                    write!(f, "Worktree {} is already registered", path.display())
+                }
             }
-            Self::FetchTimeOutOfRange => f.write_str("获取时间超出可保存的范围"),
+            Self::FetchTimeOutOfRange => f.write_str(tr(
+                "获取时间超出可保存的范围",
+                "The fetch time is outside the range that can be saved",
+            )),
         }
     }
 }

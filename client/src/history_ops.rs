@@ -15,13 +15,25 @@ use crate::{
         ref_exists, run, worktree_identity,
     },
     history::{self, ChangedFile, Commit},
+    i18n::{is_zh, tr},
     rebase_ops::{self, RebaseStatus},
     staging::ChangesHead,
     worktree::WorktreeTarget,
 };
 
-const STALE_WORKTREE: &str = "工作树、当前分支或 HEAD 已变更，请重新核对操作";
-const STALE_REVERT: &str = "进行中的 Revert 状态已变化，请刷新后重试";
+fn stale_worktree() -> &'static str {
+    tr(
+        "工作树、当前分支或 HEAD 已变更，请重新核对操作",
+        "The worktree, current branch or HEAD changed. Check the operation and try again.",
+    )
+}
+
+fn stale_revert() -> &'static str {
+    tr(
+        "进行中的 Revert 状态已变化，请刷新后重试",
+        "The Revert in progress changed. Refresh and try again.",
+    )
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResetMode {
@@ -43,10 +55,22 @@ impl ResetMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Soft => "Soft（保留暂存区和工作区）",
-            Self::Mixed => "Mixed（重置暂存区，保留工作区）",
-            Self::Hard => "Hard（丢弃暂存区和工作区全部改动）",
-            Self::Keep => "Keep（保留无冲突的本地修改）",
+            Self::Soft => tr(
+                "Soft（保留暂存区和工作区）",
+                "Soft (keep staged and working changes)",
+            ),
+            Self::Mixed => tr(
+                "Mixed（重置暂存区，保留工作区）",
+                "Mixed (reset staged changes, keep working changes)",
+            ),
+            Self::Hard => tr(
+                "Hard（丢弃暂存区和工作区全部改动）",
+                "Hard (discard all staged and working changes)",
+            ),
+            Self::Keep => tr(
+                "Keep（保留无冲突的本地修改）",
+                "Keep (keep local changes that do not conflict)",
+            ),
         }
     }
 
@@ -220,27 +244,41 @@ pub fn undo_last_commit(
     expected_head_oid: &str,
 ) -> Result<UndoCommitOutcome, String> {
     if !is_oid(expected_head_oid.as_bytes()) {
-        return Err("无效的提交 ID".into());
+        return Err(tr("无效的提交 ID", "Invalid commit ID").into());
     }
     let checkout = Checkout::read(target)?;
     checkout.ensure_idle()?;
     let head = checkout.head()?;
     if head.oid.as_deref() != Some(expected_head_oid) {
-        return Err("只能撤销当前分支的最新提交（HEAD 已变化）".into());
+        return Err(tr(
+            "只能撤销当前分支的最新提交（HEAD 已变化）",
+            "Only the latest commit of the current branch can be undone (HEAD changed)",
+        )
+        .into());
     }
     let commit = checkout.commit_metadata(expected_head_oid)?;
     let Some(parent_oid) = commit.parents.first().cloned() else {
-        return Err("根提交没有父提交，无法执行 Undo Commit".into());
+        return Err(tr(
+            "根提交没有父提交，无法执行 Undo Commit",
+            "The root commit has no parent, so Undo Commit is not possible",
+        )
+        .into());
     };
     checkout.verify_head(&head)?;
     let output = run(checkout
         .write_command()
         .args(["reset", "--soft", &parent_oid]))?;
     if !output.status.success() {
-        return Err(operation_failure("无法撤销最近提交", &output));
+        return Err(operation_failure(
+            tr("无法撤销最近提交", "Could not undo the latest commit"),
+            &output,
+        ));
     }
     let new_head = checkout.head()?;
-    let new_head_oid = new_head.oid.ok_or("撤销后无法读取当前 HEAD")?;
+    let new_head_oid = new_head.oid.ok_or(tr(
+        "撤销后无法读取当前 HEAD",
+        "Could not read HEAD after the undo",
+    ))?;
     Ok(UndoCommitOutcome {
         undone_oid: commit.oid,
         new_head_oid,
@@ -251,13 +289,17 @@ pub fn undo_last_commit(
 /// Build a confirmation preview for resetting the current checkout to `commit_oid`.
 pub fn preview_reset(target: &WorktreeTarget, commit_oid: &str) -> Result<ResetPreview, String> {
     if !is_oid(commit_oid.as_bytes()) {
-        return Err("无效的目标提交 ID".into());
+        return Err(tr("无效的目标提交 ID", "Invalid target commit ID").into());
     }
     let checkout = Checkout::read(target)?;
     checkout.ensure_idle()?;
     let head = checkout.head()?;
     if head.oid.is_none() {
-        return Err("当前分支尚无提交，无法执行 Reset".into());
+        return Err(tr(
+            "当前分支尚无提交，无法执行 Reset",
+            "The current branch has no commits, so Reset is not possible",
+        )
+        .into());
     }
     let commit = checkout.commit_metadata(commit_oid)?;
     let dirty_files = checkout.dirty_file_count()?;
@@ -275,7 +317,7 @@ pub fn preview_reset(target: &WorktreeTarget, commit_oid: &str) -> Result<ResetP
 pub fn execute_reset(preview: &ResetPreview, mode: ResetMode) -> Result<String, String> {
     let checkout = Checkout::read(&preview.worktree)?;
     if checkout.identity != preview.identity {
-        return Err(STALE_WORKTREE.into());
+        return Err(stale_worktree().into());
     }
     checkout.verify_head(&preview.head)?;
     checkout.ensure_idle()?;
@@ -283,10 +325,19 @@ pub fn execute_reset(preview: &ResetPreview, mode: ResetMode) -> Result<String, 
         .write_command()
         .args(["reset", mode.flag(), &preview.target.oid]))?;
     if !output.status.success() {
-        return Err(operation_failure("无法执行 Reset", &output));
+        return Err(operation_failure(
+            tr("无法执行 Reset", "Could not run Reset"),
+            &output,
+        ));
     }
     let head = checkout.head()?;
-    head.oid.ok_or_else(|| "Reset 后无法读取当前 HEAD".into())
+    head.oid.ok_or_else(|| {
+        tr(
+            "Reset 后无法读取当前 HEAD",
+            "Could not read HEAD after Reset",
+        )
+        .into()
+    })
 }
 
 /// Inspect whether the worktree currently has an in-progress revert (`REVERT_HEAD`).
@@ -316,20 +367,31 @@ pub fn read_revert_state(target: &WorktreeTarget) -> Result<Option<RevertStatus>
 /// Build a confirmation preview for reverting `commit_oid`.
 pub fn preview_revert(target: &WorktreeTarget, commit_oid: &str) -> Result<RevertPreview, String> {
     if !is_oid(commit_oid.as_bytes()) {
-        return Err("无效的提交 ID".into());
+        return Err(tr("无效的提交 ID", "Invalid commit ID").into());
     }
     let checkout = Checkout::read(target)?;
     checkout.ensure_idle()?;
     let conflicts = checkout.unmerged_paths()?;
     if !conflicts.is_empty() {
-        return Err(format!(
-            "当前工作树仍有未解决的冲突文件（{}），请先处理冲突",
-            join_paths(&conflicts)
-        ));
+        return Err(if is_zh() {
+            format!(
+                "当前工作树仍有未解决的冲突文件（{}），请先处理冲突",
+                join_paths(&conflicts)
+            )
+        } else {
+            format!(
+                "The worktree still has unresolved conflict files ({}). Resolve them first",
+                join_paths(&conflicts)
+            )
+        });
     }
     let head = checkout.head()?;
     if head.oid.is_none() {
-        return Err("当前分支尚无提交，无法执行 Revert".into());
+        return Err(tr(
+            "当前分支尚无提交，无法执行 Revert",
+            "The current branch has no commits, so Revert is not possible",
+        )
+        .into());
     }
     let commit = checkout.commit_metadata(commit_oid)?;
     let files = history::changed_files(&target.root, &commit.oid)?;
@@ -350,26 +412,45 @@ pub fn execute_revert(
 ) -> Result<RevertOutcome, String> {
     let checkout = Checkout::read(&preview.worktree)?;
     if checkout.identity != preview.identity {
-        return Err(STALE_WORKTREE.into());
+        return Err(stale_worktree().into());
     }
     checkout.verify_head(&preview.head)?;
     checkout.ensure_idle()?;
     let existing_conflicts = checkout.unmerged_paths()?;
     if !existing_conflicts.is_empty() {
-        return Err(format!(
-            "当前工作树仍有未解决的冲突文件（{}），请先处理冲突",
-            join_paths(&existing_conflicts)
-        ));
+        return Err(if is_zh() {
+            format!(
+                "当前工作树仍有未解决的冲突文件（{}），请先处理冲突",
+                join_paths(&existing_conflicts)
+            )
+        } else {
+            format!(
+                "The worktree still has unresolved conflict files ({}). Resolve them first",
+                join_paths(&existing_conflicts)
+            )
+        });
     }
     let parent_count = preview.commit.parents.len();
     match (parent_count > 1, options.mainline) {
         (true, Some(mainline)) if (1..=parent_count).contains(&mainline) => {}
         (true, _) => {
-            return Err(format!(
-                "所选提交为合并提交（共 {parent_count} 个父提交），需要指定有效的主线父提交编号"
-            ));
+            return Err(if is_zh() {
+                format!(
+                    "所选提交为合并提交（共 {parent_count} 个父提交），需要指定有效的主线父提交编号"
+                )
+            } else {
+                format!(
+                    "The selected commit is a merge commit ({parent_count} parents). Specify a valid mainline parent number"
+                )
+            });
         }
-        (false, Some(_)) => return Err("普通提交不支持指定主线父提交（-m）".into()),
+        (false, Some(_)) => {
+            return Err(tr(
+                "普通提交不支持指定主线父提交（-m）",
+                "A regular commit does not support a mainline parent (-m)",
+            )
+            .into());
+        }
         (false, None) => {}
     }
 
@@ -389,7 +470,10 @@ pub fn execute_revert(
             });
         }
         let head = checkout.head()?;
-        let new_head_oid = head.oid.ok_or("Revert 后无法读取当前 HEAD")?;
+        let new_head_oid = head.oid.ok_or(tr(
+            "Revert 后无法读取当前 HEAD",
+            "Could not read HEAD after Revert",
+        ))?;
         return Ok(RevertOutcome::Reverted { new_head_oid });
     }
     if let Some(status) = read_revert_state(&preview.worktree)? {
@@ -398,7 +482,10 @@ pub fn execute_revert(
             details: command_details(&output),
         });
     }
-    Err(operation_failure("无法执行 Revert", &output))
+    Err(operation_failure(
+        tr("无法执行 Revert", "Could not run Revert"),
+        &output,
+    ))
 }
 
 /// Execute a batch revert for multiple commits ordered newest -> oldest.
@@ -407,33 +494,50 @@ pub fn execute_revert_batch(
     oids_newest_first: &[String],
 ) -> Result<RevertOutcome, String> {
     if oids_newest_first.is_empty() {
-        return Err("请至少选择一条提交".into());
+        return Err(tr("请至少选择一条提交", "Select at least one commit").into());
     }
     for oid in oids_newest_first {
         if !is_oid(oid.as_bytes()) {
-            return Err("包含无效的提交 ID".into());
+            return Err(tr("包含无效的提交 ID", "Contains an invalid commit ID").into());
         }
     }
     let checkout = Checkout::read(target)?;
     checkout.ensure_idle()?;
     let existing_conflicts = checkout.unmerged_paths()?;
     if !existing_conflicts.is_empty() {
-        return Err(format!(
-            "当前工作树仍有未解决的冲突文件（{}），请先处理冲突",
-            join_paths(&existing_conflicts)
-        ));
+        return Err(if is_zh() {
+            format!(
+                "当前工作树仍有未解决的冲突文件（{}），请先处理冲突",
+                join_paths(&existing_conflicts)
+            )
+        } else {
+            format!(
+                "The worktree still has unresolved conflict files ({}). Resolve them first",
+                join_paths(&existing_conflicts)
+            )
+        });
     }
     let head = checkout.head()?;
     if head.oid.is_none() {
-        return Err("当前分支尚无提交，无法执行 Revert".into());
+        return Err(tr(
+            "当前分支尚无提交，无法执行 Revert",
+            "The current branch has no commits, so Revert is not possible",
+        )
+        .into());
     }
     for oid in oids_newest_first {
         let commit = checkout.commit_metadata(oid)?;
         if commit.parents.len() > 1 {
             let short = oid.get(..8).unwrap_or(oid);
-            return Err(format!(
-                "所选提交中包含合并提交 {short}，请单独对该合并提交执行 Revert 并指定主线父提交"
-            ));
+            return Err(if is_zh() {
+                format!(
+                    "所选提交中包含合并提交 {short}，请单独对该合并提交执行 Revert 并指定主线父提交"
+                )
+            } else {
+                format!(
+                    "The selection includes the merge commit {short}. Revert that merge commit on its own and choose a mainline parent"
+                )
+            });
         }
     }
 
@@ -452,7 +556,10 @@ pub fn execute_revert_batch(
             });
         }
         let head = checkout.head()?;
-        let new_head_oid = head.oid.ok_or("Revert 后无法读取当前 HEAD")?;
+        let new_head_oid = head.oid.ok_or(tr(
+            "Revert 后无法读取当前 HEAD",
+            "Could not read HEAD after Revert",
+        ))?;
         return Ok(RevertOutcome::Reverted { new_head_oid });
     }
     if let Some(status) = read_revert_state(target)? {
@@ -461,7 +568,10 @@ pub fn execute_revert_batch(
             details: command_details(&output),
         });
     }
-    Err(operation_failure("无法执行批量 Revert", &output))
+    Err(operation_failure(
+        tr("无法执行批量 Revert", "Could not run the batch Revert"),
+        &output,
+    ))
 }
 
 /// Stage a resolved conflict path during an in-progress revert.
@@ -470,20 +580,34 @@ pub fn mark_revert_resolved(status: &RevertStatus, path: &Path) -> Result<(), St
     verify_revert_status(&checkout, status)?;
     let conflicts = checkout.unmerged_paths()?;
     if !conflicts.iter().any(|entry| entry == path) {
-        return Err("所选文件已不在冲突列表中，请刷新状态".into());
+        return Err(tr(
+            "所选文件已不在冲突列表中，请刷新状态",
+            "The selected file is no longer in the conflict list. Refresh and try again",
+        )
+        .into());
     }
     let full = status.worktree.root.join(path);
     match fs::symlink_metadata(&full) {
         Ok(meta) => {
             if meta.is_file() && has_conflict_markers(&full)? {
-                return Err(format!(
-                    "{} 仍包含冲突标记（<<<<<<< / >>>>>>>），请先编辑解决并保存",
-                    path.display()
-                ));
+                return Err(if is_zh() {
+                    format!(
+                        "{} 仍包含冲突标记（<<<<<<< / >>>>>>>），请先编辑解决并保存",
+                        path.display()
+                    )
+                } else {
+                    format!(
+                        "{} still has conflict markers (<<<<<<< / >>>>>>>). Edit it to resolve them and save",
+                        path.display()
+                    )
+                });
             }
             checked(
                 checkout.write_command().args(["add", "--"]).arg(path),
-                "无法将已解决的文件加入暂存区",
+                tr(
+                    "无法将已解决的文件加入暂存区",
+                    "Could not stage the resolved file",
+                ),
             )?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -492,10 +616,22 @@ pub fn mark_revert_resolved(status: &RevertStatus, path: &Path) -> Result<(), St
                     .write_command()
                     .args(["rm", "--quiet", "--"])
                     .arg(path),
-                "无法记录已删除的冲突文件",
+                tr(
+                    "无法记录已删除的冲突文件",
+                    "Could not record the deleted conflict file",
+                ),
             )?;
         }
-        Err(error) => return Err(format!("无法读取冲突文件 {}（{error}）", path.display())),
+        Err(error) => {
+            return Err(if is_zh() {
+                format!("无法读取冲突文件 {}（{error}）", path.display())
+            } else {
+                format!(
+                    "Could not read the conflict file {} ({error})",
+                    path.display()
+                )
+            });
+        }
     }
     Ok(())
 }
@@ -506,16 +642,24 @@ pub fn continue_revert(status: &RevertStatus) -> Result<RevertOutcome, String> {
     verify_revert_status(&checkout, status)?;
     let conflicts = checkout.unmerged_paths()?;
     if !conflicts.is_empty() {
-        return Err(format!(
-            "仍有未解决的冲突文件（{}），请先解决并暂存后再继续",
-            join_paths(&conflicts)
-        ));
+        return Err(if is_zh() {
+            format!(
+                "仍有未解决的冲突文件（{}），请先解决并暂存后再继续",
+                join_paths(&conflicts)
+            )
+        } else {
+            format!(
+                "There are still unresolved conflict files ({}). Resolve and stage them, then continue",
+                join_paths(&conflicts)
+            )
+        });
     }
     if checkout.is_cached_empty(&status.head)? {
-        return Err(
-            "解决后暂存区相对 HEAD 没有剩余变更（空提交）。如无需创建提交，请选择「中止 Revert」"
-                .into(),
-        );
+        return Err(tr(
+            "解决后暂存区相对 HEAD 没有剩余变更（空提交）。如无需创建提交，请选择「中止 Revert」",
+            "After resolving, nothing is left staged compared with HEAD (empty commit). If you do not need a commit, choose \"Abort Revert\"",
+        )
+        .into());
     }
     let output = run(checkout.write_command().args(["revert", "--continue"]))?;
     if output.status.success() {
@@ -526,7 +670,10 @@ pub fn continue_revert(status: &RevertStatus) -> Result<RevertOutcome, String> {
             });
         }
         let head = checkout.head()?;
-        let new_head_oid = head.oid.ok_or("继续 Revert 后无法读取当前 HEAD")?;
+        let new_head_oid = head.oid.ok_or(tr(
+            "继续 Revert 后无法读取当前 HEAD",
+            "Could not read HEAD after continuing Revert",
+        ))?;
         return Ok(RevertOutcome::Reverted { new_head_oid });
     }
     if let Some(next_status) = read_revert_state(&status.worktree)?
@@ -537,7 +684,10 @@ pub fn continue_revert(status: &RevertStatus) -> Result<RevertOutcome, String> {
             details: command_details(&output),
         });
     }
-    Err(operation_failure("无法继续 Revert", &output))
+    Err(operation_failure(
+        tr("无法继续 Revert", "Could not continue Revert"),
+        &output,
+    ))
 }
 
 /// Abort an in-progress revert and restore HEAD, index, and worktree.
@@ -546,13 +696,23 @@ pub fn abort_revert(status: &RevertStatus) -> Result<RevertAbortOutcome, String>
     verify_revert_status(&checkout, status)?;
     let output = run(checkout.write_command().args(["revert", "--abort"]))?;
     if !output.status.success() {
-        return Err(operation_failure("无法中止 Revert", &output));
+        return Err(operation_failure(
+            tr("无法中止 Revert", "Could not abort Revert"),
+            &output,
+        ));
     }
     if checkout.pseudo_ref_oid("REVERT_HEAD")?.is_some() {
-        return Err("Revert 中止后仍检测到 REVERT_HEAD，请检查工作树".into());
+        return Err(tr(
+            "Revert 中止后仍检测到 REVERT_HEAD，请检查工作树",
+            "REVERT_HEAD still exists after aborting Revert. Check the worktree",
+        )
+        .into());
     }
     let head = checkout.head()?;
-    let head_oid = head.oid.ok_or("中止 Revert 后无法读取当前 HEAD")?;
+    let head_oid = head.oid.ok_or(tr(
+        "中止 Revert 后无法读取当前 HEAD",
+        "Could not read HEAD after aborting Revert",
+    ))?;
     Ok(RevertAbortOutcome::Aborted { head_oid })
 }
 
@@ -567,14 +727,16 @@ pub fn list_tags(target: &WorktreeTarget) -> Result<Vec<TagInfo>, String> {
             "--",
             "refs/tags/",
         ]),
-        "无法读取标签列表",
+        tr("无法读取标签列表", "Could not read the tag list"),
     )?;
     let mut tags = Vec::new();
     let mut remaining = output.as_slice();
     while !remaining.is_empty() {
         let mut next = || {
-            let (field, tail) =
-                git::split_at_byte(remaining, 0).ok_or("Git 返回了不完整的标签记录")?;
+            let (field, tail) = git::split_at_byte(remaining, 0).ok_or(tr(
+                "Git 返回了不完整的标签记录",
+                "Git returned an incomplete tag record",
+            ))?;
             remaining = tail;
             Ok::<_, String>(field)
         };
@@ -610,19 +772,27 @@ pub fn create_tag(
 ) -> Result<TagInfo, String> {
     let name = name.trim();
     if name.is_empty() || name.starts_with('-') {
-        return Err("请输入有效的标签名".into());
+        return Err(tr("请输入有效的标签名", "Enter a valid tag name").into());
     }
     if !is_oid(commit_oid.as_bytes()) {
-        return Err("标签目标需要完整的提交 ID".into());
+        return Err(tr(
+            "标签目标需要完整的提交 ID",
+            "The tag target needs a full commit ID",
+        )
+        .into());
     }
     let checkout = Checkout::read(target)?;
     let full_ref = format!("refs/tags/{name}");
     checked(
         checkout.command().args(["check-ref-format", &full_ref]),
-        "无效的标签名",
+        tr("无效的标签名", "Invalid tag name"),
     )?;
     if ref_exists(&target.root, OsStr::new(&full_ref))? {
-        return Err(format!("标签 {name} 已存在"));
+        return Err(if is_zh() {
+            format!("标签 {name} 已存在")
+        } else {
+            format!("Tag {name} already exists")
+        });
     }
     let commit = checkout.commit_metadata(commit_oid)?;
     let trimmed_msg = message.map(str::trim).filter(|m| !m.is_empty());
@@ -634,7 +804,10 @@ pub fn create_tag(
     }
     let output = run(&mut cmd)?;
     if !output.status.success() {
-        return Err(operation_failure("无法创建标签", &output));
+        return Err(operation_failure(
+            tr("无法创建标签", "Could not create the tag"),
+            &output,
+        ));
     }
     Ok(TagInfo {
         name: name.to_owned(),
@@ -650,16 +823,23 @@ pub fn create_tag(
 pub fn delete_tag(target: &WorktreeTarget, name: &str) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() || name.starts_with('-') {
-        return Err("无效的标签名".into());
+        return Err(tr("无效的标签名", "Invalid tag name").into());
     }
     let checkout = Checkout::read(target)?;
     let full_ref = format!("refs/tags/{name}");
     if !ref_exists(&target.root, OsStr::new(&full_ref))? {
-        return Err(format!("本地标签 {name} 不存在"));
+        return Err(if is_zh() {
+            format!("本地标签 {name} 不存在")
+        } else {
+            format!("Local tag {name} does not exist")
+        });
     }
     let output = run(checkout.write_command().args(["tag", "-d", "--", name]))?;
     if !output.status.success() {
-        return Err(operation_failure("无法删除标签", &output));
+        return Err(operation_failure(
+            tr("无法删除标签", "Could not delete the tag"),
+            &output,
+        ));
     }
     Ok(())
 }
@@ -669,16 +849,24 @@ pub fn push_tag(target: &WorktreeTarget, remote: &str, name: &str) -> Result<(),
     let remote = remote.trim();
     let name = name.trim();
     if remote.is_empty() || name.is_empty() {
-        return Err("请指定有效的远端和标签名".into());
+        return Err(tr(
+            "请指定有效的远端和标签名",
+            "Specify a valid remote and tag name",
+        )
+        .into());
     }
     let checkout = Checkout::read(target)?;
     let full_ref = format!("refs/tags/{name}");
     if !ref_exists(&target.root, OsStr::new(&full_ref))? {
-        return Err(format!("本地标签 {name} 不存在"));
+        return Err(if is_zh() {
+            format!("本地标签 {name} 不存在")
+        } else {
+            format!("Local tag {name} does not exist")
+        });
     }
     checked(
         checkout.command().args(["remote", "get-url", "--", remote]),
-        "无法读取目标远端",
+        tr("无法读取目标远端", "Could not read the target remote"),
     )?;
     let refspec = format!("{full_ref}:{full_ref}");
     let output = run(checkout.write_command().args([
@@ -693,7 +881,7 @@ pub fn push_tag(target: &WorktreeTarget, remote: &str, name: &str) -> Result<(),
     ]))?;
     if !output.status.success() {
         return Err(git::redact_urls_in_text(&operation_failure(
-            "推送标签失败",
+            tr("推送标签失败", "Could not push the tag"),
             &output,
         )));
     }
@@ -733,7 +921,12 @@ impl Checkout {
         let branch_ref = match head.status.code() {
             Some(0) => Some(os_string(line_content(&head.stdout)?)?),
             Some(1) => None,
-            _ => return Err(failure("无法读取当前分支", &head)),
+            _ => {
+                return Err(failure(
+                    tr("无法读取当前分支", "Could not read the current branch"),
+                    &head,
+                ));
+            }
         };
         let oid = run(self
             .command()
@@ -741,14 +934,19 @@ impl Checkout {
         let oid = match oid.status.code() {
             Some(0) => Some(object_id(line_content(&oid.stdout)?)?),
             Some(1) if branch_ref.is_some() => None,
-            _ => return Err(failure("无法读取当前提交", &oid)),
+            _ => {
+                return Err(failure(
+                    tr("无法读取当前提交", "Could not read the current commit"),
+                    &oid,
+                ));
+            }
         };
         Ok(ChangesHead { branch_ref, oid })
     }
 
     fn verify_head(&self, expected: &ChangesHead) -> Result<(), String> {
         if worktree_identity(&self.worktree.root)? != self.identity || &self.head()? != expected {
-            return Err(STALE_WORKTREE.into());
+            return Err(stale_worktree().into());
         }
         Ok(())
     }
@@ -769,21 +967,34 @@ impl Checkout {
         match output.status.code() {
             Some(0) => Ok(Some(object_id(line_content(&output.stdout)?)?)),
             Some(1) => Ok(None),
-            _ => Err(failure(&format!("无法读取 {name}"), &output)),
+            _ => Err(failure(
+                &if is_zh() {
+                    format!("无法读取 {name}")
+                } else {
+                    format!("Could not read {name}")
+                },
+                &output,
+            )),
         }
     }
 
     fn ensure_idle(&self) -> Result<(), String> {
         for pseudo in ["CHERRY_PICK_HEAD", "MERGE_HEAD", "REVERT_HEAD"] {
             if self.pseudo_ref_oid(pseudo)?.is_some() {
-                return Err("当前工作树已有进行中的 Git 操作，请先完成或中止".into());
+                return Err(tr("当前工作树已有进行中的 Git 操作，请先完成或中止", "A Git operation is already in progress in this worktree. Finish or abort it first").into());
             }
         }
         for marker in ["rebase-merge", "rebase-apply", "sequencer"] {
             match fs::symlink_metadata(self.identity.git_dir.join(marker)) {
-                Ok(_) => return Err("当前工作树已有进行中的 Git 操作，请先完成或中止".into()),
+                Ok(_) => return Err(tr("当前工作树已有进行中的 Git 操作，请先完成或中止", "A Git operation is already in progress in this worktree. Finish or abort it first").into()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("无法检查 Git 进行中状态（{error}）")),
+                Err(error) => {
+                    return Err(if is_zh() {
+                        format!("无法检查 Git 进行中状态（{error}）")
+                    } else {
+                        format!("Could not check the Git operation state ({error})")
+                    });
+                }
             }
         }
         Ok(())
@@ -792,13 +1003,19 @@ impl Checkout {
     fn unmerged_paths(&self) -> Result<Vec<PathBuf>, String> {
         let output = checked(
             self.command().args(["ls-files", "--unmerged", "-z", "--"]),
-            "无法检查工作树冲突",
+            tr(
+                "无法检查工作树冲突",
+                "Could not check for worktree conflicts",
+            ),
         )?;
         let set: BTreeSet<OsString> = output
             .split(|&byte| byte == 0)
             .filter(|row| !row.is_empty())
             .map(|row| {
-                let (_, path) = git::split_at_byte(row, b'\t').ok_or("Git 返回了无效的冲突路径")?;
+                let (_, path) = git::split_at_byte(row, b'\t').ok_or(tr(
+                    "Git 返回了无效的冲突路径",
+                    "Git returned an invalid conflict path",
+                ))?;
                 os_string(path)
             })
             .collect::<Result<_, _>>()?;
@@ -814,7 +1031,7 @@ impl Checkout {
                 "--untracked-files=no",
                 "--",
             ]),
-            "无法检查工作区修改",
+            tr("无法检查工作区修改", "Could not check working tree changes"),
         )?;
         let mut count = 0usize;
         let mut iter = output.split(|&b| b == 0);
@@ -841,13 +1058,16 @@ impl Checkout {
         match output.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
-            _ => Err(failure("无法核对暂存区差异", &output)),
+            _ => Err(failure(
+                tr("无法核对暂存区差异", "Could not check the staged diff"),
+                &output,
+            )),
         }
     }
 
     fn commit_metadata(&self, oid: &str) -> Result<Commit, String> {
         if !is_oid(oid.as_bytes()) {
-            return Err("无效的提交 ID".into());
+            return Err(tr("无效的提交 ID", "Invalid commit ID").into());
         }
         let data = checked(
             self.command().args([
@@ -860,20 +1080,28 @@ impl Checkout {
                 oid,
                 "--",
             ]),
-            "无法读取所选提交详情",
+            tr("无法读取所选提交详情", "Could not read the selected commit"),
         )?;
         let stripped = data.strip_suffix(b"\0").unwrap_or(&data);
         let mut parts = stripped.split(|&b| b == 0);
-        let resolved_oid = object_id(
-            parts
-                .next()
-                .ok_or_else(|| "Git 返回了不完整的提交详情".to_owned())?,
-        )?;
+        let resolved_oid = object_id(parts.next().ok_or_else(|| {
+            tr(
+                "Git 返回了不完整的提交详情",
+                "Git returned incomplete commit details",
+            )
+            .to_owned()
+        })?)?;
         let mut next = || {
             parts
                 .next()
                 .map(|v| String::from_utf8_lossy(v).into_owned())
-                .ok_or_else(|| "Git 返回了不完整的提交详情".to_owned())
+                .ok_or_else(|| {
+                    tr(
+                        "Git 返回了不完整的提交详情",
+                        "Git returned incomplete commit details",
+                    )
+                    .to_owned()
+                })
         };
         let parents = next()?.split_whitespace().map(String::from).collect();
         let author = next()?;
@@ -892,12 +1120,12 @@ impl Checkout {
 
 fn verify_revert_status(checkout: &Checkout, status: &RevertStatus) -> Result<(), String> {
     if checkout.identity != status.identity {
-        return Err(STALE_WORKTREE.into());
+        return Err(stale_worktree().into());
     }
     checkout.verify_head(&status.head)?;
     let current = checkout.pseudo_ref_oid("REVERT_HEAD")?;
     if current.as_deref() != Some(status.revert_head.as_str()) {
-        return Err(STALE_REVERT.into());
+        return Err(stale_revert().into());
     }
     Ok(())
 }
@@ -911,7 +1139,7 @@ fn join_paths(paths: &[PathBuf]) -> String {
         .iter()
         .map(|path| path.display().to_string())
         .collect::<Vec<_>>()
-        .join("、")
+        .join(tr("、", ", "))
 }
 
 fn command_details(output: &Output) -> String {
@@ -927,9 +1155,15 @@ fn command_details(output: &Output) -> String {
 fn operation_failure(task: &str, output: &Output) -> String {
     let details = command_details(output);
     if details.is_empty() {
-        format!("{task}（{}）", output.status)
-    } else {
+        if is_zh() {
+            format!("{task}（{}）", output.status)
+        } else {
+            format!("{task} ({})", output.status)
+        }
+    } else if is_zh() {
         format!("{task}（{details}）")
+    } else {
+        format!("{task} ({details})")
     }
 }
 
@@ -959,14 +1193,22 @@ pub enum DropChangesOutcome {
 
 fn validate_relative_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
-        return Err("文件路径不能为空".into());
+        return Err(tr("文件路径不能为空", "The file path cannot be empty").into());
     }
     for component in path.components() {
         let Component::Normal(part) = component else {
-            return Err("文件路径必须位于当前工作树内".into());
+            return Err(tr(
+                "文件路径必须位于当前工作树内",
+                "The file path must be inside the current worktree",
+            )
+            .into());
         };
         if part == ".git" {
-            return Err("不允许操作 .git 内部目录".into());
+            return Err(tr(
+                "不允许操作 .git 内部目录",
+                "Changing the inside of .git is not allowed",
+            )
+            .into());
         }
     }
     Ok(())
@@ -1015,7 +1257,7 @@ pub fn apply_commit_file_changes(
     explicit_parent: Option<&str>,
 ) -> Result<ApplySelectedChangesOutcome, String> {
     if oids.is_empty() || files.is_empty() {
-        return Err("未选择提交或文件".into());
+        return Err(tr("未选择提交或文件", "No commit or file selected").into());
     }
     for file in files {
         validate_relative_path(&file.path)?;
@@ -1035,7 +1277,11 @@ pub fn apply_commit_file_changes(
         reverse,
     )?;
     if patch.trim().is_empty() {
-        return Err("所选文件在此次提交中没有可应用的补丁差异".into());
+        return Err(tr(
+            "所选文件在此次提交中没有可应用的补丁差异",
+            "The selected files have no patch changes to apply in this commit",
+        )
+        .into());
     }
 
     let mut cmd = checkout.write_command();
@@ -1046,18 +1292,26 @@ pub fn apply_commit_file_changes(
     let output = run_piped(&mut cmd, patch.as_bytes())?;
     if output.status.success() {
         let verb = if reverse {
-            "反向还原"
+            tr("反向还原", "Reversed")
         } else {
-            "拣选应用"
+            tr("拣选应用", "Cherry-picked")
         };
         let label = if files.len() == 1 {
             files[0].path.display().to_string()
         } else {
-            format!("{} 个文件", files.len())
+            if is_zh() {
+                format!("{} 个文件", files.len())
+            } else {
+                format!("{} files", files.len())
+            }
         };
         return Ok(ApplySelectedChangesOutcome {
             had_conflicts: false,
-            message: format!("已将 {label} 的选定更改{verb}到工作区"),
+            message: if is_zh() {
+                format!("已将 {label} 的选定更改{verb}到工作区")
+            } else {
+                format!("{verb} the selected changes from {label} in the working tree")
+            },
         });
     }
 
@@ -1065,27 +1319,39 @@ pub fn apply_commit_file_changes(
     let conflicts = checkout.unmerged_paths().unwrap_or_default();
     if !conflicts.is_empty() || details.contains("with conflicts") {
         let verb = if reverse {
-            "反向还原"
+            tr("反向还原", "Reversed")
         } else {
-            "拣选应用"
+            tr("拣选应用", "Cherry-picked")
         };
         return Ok(ApplySelectedChangesOutcome {
             had_conflicts: true,
-            message: format!(
-                "已将选定更改{verb}到工作区，但存在冲突，请在 Commit 页解决（{}）",
-                if conflicts.is_empty() {
+            message: {
+                let shown = if conflicts.is_empty() {
                     details
                 } else {
                     join_paths(&conflicts)
+                };
+                if is_zh() {
+                    format!("已将选定更改{verb}到工作区，但存在冲突，请在 Commit 页解决（{shown}）")
+                } else {
+                    format!(
+                        "{verb} the selected changes in the working tree, but there are conflicts. Resolve them on the Commit page ({shown})"
+                    )
                 }
-            ),
+            },
         });
     }
 
     let task = if reverse {
-        "无法反向还原选定更改到工作区"
+        tr(
+            "无法反向还原选定更改到工作区",
+            "Could not reverse the selected changes in the working tree",
+        )
     } else {
-        "无法将选定更改拣选到工作区"
+        tr(
+            "无法将选定更改拣选到工作区",
+            "Could not cherry-pick the selected changes into the working tree",
+        )
     };
     Err(operation_failure(task, &output))
 }
@@ -1099,10 +1365,10 @@ pub fn checkout_files_from_revision(
     files: &[ChangedFile],
 ) -> Result<String, String> {
     if !is_oid(oid.as_bytes()) {
-        return Err("无效的提交 ID".into());
+        return Err(tr("无效的提交 ID", "Invalid commit ID").into());
     }
     if files.is_empty() {
-        return Err("未选择文件".into());
+        return Err(tr("未选择文件", "No file selected").into());
     }
     let checkout = Checkout::read(target)?;
     checkout.ensure_idle()?;
@@ -1129,7 +1395,13 @@ pub fn checkout_files_from_revision(
         }
         let output = run(&mut cmd)?;
         if !output.status.success() {
-            return Err(operation_failure("无法从此修订恢复文件到工作区", &output));
+            return Err(operation_failure(
+                tr(
+                    "无法从此修订恢复文件到工作区",
+                    "Could not restore the files from this revision",
+                ),
+                &output,
+            ));
         }
         restored = to_restore.len();
     }
@@ -1138,21 +1410,69 @@ pub fn checkout_files_from_revision(
         let abs = target.root.join(path);
         if abs.exists() {
             if abs.is_dir() {
-                return Err(format!("目标路径 {} 是目录，无法覆盖删除", path.display()));
+                return Err(if is_zh() {
+                    format!("目标路径 {} 是目录，无法覆盖删除", path.display())
+                } else {
+                    format!(
+                        "{} is a directory and cannot be overwritten or deleted",
+                        path.display()
+                    )
+                });
             }
-            fs::remove_file(&abs)
-                .map_err(|e| format!("无法删除本地文件 {}（{e}）", path.display()))?;
+            fs::remove_file(&abs).map_err(|e| {
+                if is_zh() {
+                    format!("无法删除本地文件 {}（{e}）", path.display())
+                } else {
+                    format!("Could not delete the local file {} ({e})", path.display())
+                }
+            })?;
             removed += 1;
         }
     }
 
     let short = oid.get(..8).unwrap_or(oid);
     let summary = match (restored, removed) {
-        (1, 0) => format!("已从 {short} 恢复 {} 到本地工作区", to_restore[0].display()),
-        (r, 0) => format!("已从 {short} 恢复 {r} 个文件到本地工作区"),
-        (0, 1) => format!("该修订已删除此文件，已移除本地 {}", to_remove[0].display()),
-        (0, d) => format!("已按修订 {short} 移除本地 {d} 个文件"),
-        (r, d) => format!("已从 {short} 恢复 {r} 个文件并移除 {d} 个本地文件"),
+        (1, 0) => {
+            if is_zh() {
+                format!("已从 {short} 恢复 {} 到本地工作区", to_restore[0].display())
+            } else {
+                format!(
+                    "Restored {} from {short} to the working tree",
+                    to_restore[0].display()
+                )
+            }
+        }
+        (r, 0) => {
+            if is_zh() {
+                format!("已从 {short} 恢复 {r} 个文件到本地工作区")
+            } else {
+                format!("Restored {r} files from {short} to the working tree")
+            }
+        }
+        (0, 1) => {
+            if is_zh() {
+                format!("该修订已删除此文件，已移除本地 {}", to_remove[0].display())
+            } else {
+                format!(
+                    "This revision deleted the file, so {} was removed locally",
+                    to_remove[0].display()
+                )
+            }
+        }
+        (0, d) => {
+            if is_zh() {
+                format!("已按修订 {short} 移除本地 {d} 个文件")
+            } else {
+                format!("Removed {d} local files to match revision {short}")
+            }
+        }
+        (r, d) => {
+            if is_zh() {
+                format!("已从 {short} 恢复 {r} 个文件并移除 {d} 个本地文件")
+            } else {
+                format!("Restored {r} files from {short} and removed {d} local files")
+            }
+        }
     };
     Ok(summary)
 }
@@ -1182,12 +1502,14 @@ fn read_raw_commit_meta(checkout: &Checkout, oid: &str) -> Result<RawCommitMeta,
             oid,
             "--",
         ]),
-        "无法读取提交元数据",
+        tr("无法读取提交元数据", "Could not read the commit metadata"),
     )?;
     let stripped = data.strip_suffix(b"\0").unwrap_or(&data);
     let mut parts = stripped.splitn(8, |&b| b == 0);
     let mut next_str = || -> Result<String, String> {
-        let bytes = parts.next().ok_or("提交元数据不完整")?;
+        let bytes = parts
+            .next()
+            .ok_or(tr("提交元数据不完整", "The commit metadata is incomplete"))?;
         Ok(String::from_utf8_lossy(bytes).into_owned())
     };
     let tree_oid = next_str()?;
@@ -1197,9 +1519,12 @@ fn read_raw_commit_meta(checkout: &Checkout, oid: &str) -> Result<RawCommitMeta,
     let committer_name = next_str()?;
     let committer_email = next_str()?;
     let committer_date = next_str()?;
-    let message = parts.next().ok_or("提交说明缺失")?.to_vec();
+    let message = parts
+        .next()
+        .ok_or(tr("提交说明缺失", "The commit message is missing"))?
+        .to_vec();
     if !is_oid(tree_oid.as_bytes()) {
-        return Err("无效的树对象 ID".into());
+        return Err(tr("无效的树对象 ID", "Invalid tree object ID").into());
     }
     Ok(RawCommitMeta {
         tree_oid,
@@ -1234,7 +1559,13 @@ fn commit_tree_with_meta(
     let msg = message_override.unwrap_or(&meta.message);
     let output = run_piped(&mut cmd, msg)?;
     if !output.status.success() {
-        return Err(operation_failure("无法生成新提交对象", &output));
+        return Err(operation_failure(
+            tr(
+                "无法生成新提交对象",
+                "Could not create the new commit object",
+            ),
+            &output,
+        ));
     }
     object_id(line_content(&output.stdout)?)
 }
@@ -1262,8 +1593,13 @@ fn build_tree_without_selected_changes(
     affected_paths: &[PathBuf],
 ) -> Result<String, String> {
     // 将临时索引创建在 `git_dir` 内部并关闭 `core.splitIndex`，避免跨文件系统或启用 splitIndex 时异常。
-    let tmp_dir = tempfile::tempdir_in(&checkout.identity.git_dir)
-        .map_err(|e| format!("无法准备临时索引目录（{e}）"))?;
+    let tmp_dir = tempfile::tempdir_in(&checkout.identity.git_dir).map_err(|e| {
+        if is_zh() {
+            format!("无法准备临时索引目录（{e}）")
+        } else {
+            format!("Could not prepare the temporary index directory ({e})")
+        }
+    })?;
     let tmp_index = tmp_dir.path().join("split.idx");
 
     let index_cmd = || {
@@ -1275,7 +1611,13 @@ fn build_tree_without_selected_changes(
 
     let read_out = run(index_cmd().args(["read-tree", commit_oid]))?;
     if !read_out.status.success() {
-        return Err(operation_failure("无法载入提交树到临时索引", &read_out));
+        return Err(operation_failure(
+            tr(
+                "无法载入提交树到临时索引",
+                "Could not load the commit tree into the temporary index",
+            ),
+            &read_out,
+        ));
     }
 
     let mut index_info_lines = Vec::new();
@@ -1288,13 +1630,21 @@ fn build_tree_without_selected_changes(
                 .command()
                 .args(["ls-tree", "--full-tree", "-r", "-z", commit_oid, "--"])
                 .arg(path),
-            "无法读取提交树条目",
+            tr(
+                "无法读取提交树条目",
+                "Could not read the commit tree entries",
+            ),
         )?;
         for entry in commit_ls.split(|&b| b == 0).filter(|e| !e.is_empty()) {
             if entry.starts_with(b"160000 ") {
-                return Err("暂不支持拆分或丢弃子模块（submodule）条目的变更".into());
+                return Err(tr(
+                    "暂不支持拆分或丢弃子模块（submodule）条目的变更",
+                    "Splitting or discarding submodule changes is not supported",
+                )
+                .into());
             }
-            let (_, entry_path) = git::split_at_byte(entry, b'\t').ok_or("提交树条目格式无效")?;
+            let (_, entry_path) = git::split_at_byte(entry, b'\t')
+                .ok_or(tr("提交树条目格式无效", "Invalid commit tree entry format"))?;
             to_remove_set.insert(os_string(entry_path)?);
         }
 
@@ -1304,20 +1654,38 @@ fn build_tree_without_selected_changes(
                     .command()
                     .args(["ls-tree", "--full-tree", "-r", "-z", parent, "--"])
                     .arg(path),
-                "无法读取父提交树条目",
+                tr(
+                    "无法读取父提交树条目",
+                    "Could not read the parent commit tree entries",
+                ),
             )?;
             for entry in parent_ls.split(|&b| b == 0).filter(|e| !e.is_empty()) {
                 if entry.starts_with(b"160000 ") {
-                    return Err("暂不支持拆分或丢弃子模块（submodule）条目的变更".into());
+                    return Err(tr(
+                        "暂不支持拆分或丢弃子模块（submodule）条目的变更",
+                        "Splitting or discarding submodule changes is not supported",
+                    )
+                    .into());
                 }
                 // `ls-tree` outputs `<mode> <type> <object>\t<path>`.
                 // `update-index -z --index-info` accepts `<mode> <object>\t<path>\0`.
-                let (header, entry_path) =
-                    git::split_at_byte(entry, b'\t').ok_or("父提交树条目格式无效")?;
+                let (header, entry_path) = git::split_at_byte(entry, b'\t').ok_or(tr(
+                    "父提交树条目格式无效",
+                    "Invalid parent commit tree entry format",
+                ))?;
                 let mut fields = header.split(|&b| b == b' ');
-                let mode = fields.next().ok_or("父提交树条目缺少权限模式")?;
-                let _kind = fields.next().ok_or("父提交树条目缺少对象类型")?;
-                let oid = fields.next().ok_or("父提交树条目缺少对象 ID")?;
+                let mode = fields.next().ok_or(tr(
+                    "父提交树条目缺少权限模式",
+                    "The parent commit tree entry has no file mode",
+                ))?;
+                let _kind = fields.next().ok_or(tr(
+                    "父提交树条目缺少对象类型",
+                    "The parent commit tree entry has no object type",
+                ))?;
+                let oid = fields.next().ok_or(tr(
+                    "父提交树条目缺少对象 ID",
+                    "The parent commit tree entry has no object ID",
+                ))?;
                 index_info_lines.extend_from_slice(mode);
                 index_info_lines.push(b' ');
                 index_info_lines.extend_from_slice(oid);
@@ -1337,7 +1705,13 @@ fn build_tree_without_selected_changes(
         }
         let out = run(&mut cmd)?;
         if !out.status.success() {
-            return Err(operation_failure("无法从临时索引移除选定路径", &out));
+            return Err(operation_failure(
+                tr(
+                    "无法从临时索引移除选定路径",
+                    "Could not remove the selected paths from the temporary index",
+                ),
+                &out,
+            ));
         }
     }
 
@@ -1347,7 +1721,10 @@ fn build_tree_without_selected_changes(
         let out = run_piped(&mut cmd, &index_info_lines)?;
         if !out.status.success() {
             return Err(operation_failure(
-                "无法在临时索引中恢复父提交文件状态",
+                tr(
+                    "无法在临时索引中恢复父提交文件状态",
+                    "Could not restore the parent file state in the temporary index",
+                ),
                 &out,
             ));
         }
@@ -1355,7 +1732,13 @@ fn build_tree_without_selected_changes(
 
     let write_out = run(index_cmd().arg("write-tree"))?;
     if !write_out.status.success() {
-        return Err(operation_failure("无法写出拆分后的提交树", &write_out));
+        return Err(operation_failure(
+            tr(
+                "无法写出拆分后的提交树",
+                "Could not write the split commit tree",
+            ),
+            &write_out,
+        ));
     }
     object_id(line_content(&write_out.stdout)?)
 }
@@ -1367,27 +1750,35 @@ fn validate_editable_ancestor_chain(
     selected_files: &[ChangedFile],
 ) -> Result<(Commit, Vec<String>), String> {
     if !is_oid(commit_oid.as_bytes()) {
-        return Err("无效的提交 ID".into());
+        return Err(tr("无效的提交 ID", "Invalid commit ID").into());
     }
     if selected_files.is_empty() {
-        return Err("未选择要操作的文件".into());
+        return Err(tr("未选择要操作的文件", "No file selected").into());
     }
     let commit = checkout.commit_metadata(commit_oid)?;
     if commit.parents.len() > 1 {
-        return Err("不支持对合并提交执行部分变更拆分或丢弃".into());
+        return Err(tr(
+            "不支持对合并提交执行部分变更拆分或丢弃",
+            "Splitting or discarding part of a merge commit is not supported",
+        )
+        .into());
     }
     // Check commit_oid is an ancestor of HEAD.
     let anc = run(checkout
         .command()
         .args(["merge-base", "--is-ancestor", commit_oid, head_oid]))?;
     if !anc.status.success() {
-        return Err("只能对当前分支（HEAD）历史链上的提交执行此操作".into());
+        return Err(tr(
+            "只能对当前分支（HEAD）历史链上的提交执行此操作",
+            "This only works on commits in the history of the current branch (HEAD)",
+        )
+        .into());
     }
 
     let all_files = history::changed_files(&checkout.worktree.root, commit_oid)?;
     let selected_paths: BTreeSet<&Path> = selected_files.iter().map(|f| f.path.as_path()).collect();
     if all_files.is_empty() || selected_paths.len() >= all_files.len() {
-        return Err("所选更改已包含该提交的全部文件，请改用整条提交操作".into());
+        return Err(tr("所选更改已包含该提交的全部文件，请改用整条提交操作", "The selected changes cover every file in the commit. Use the whole-commit action instead").into());
     }
 
     // List commits in `commit_oid..head_oid` in oldest -> newest order and ensure no merges in between.
@@ -1400,7 +1791,7 @@ fn validate_editable_ancestor_chain(
                 "--parents",
                 &format!("{commit_oid}..{head_oid}"),
             ]),
-            "无法读取后续提交链",
+            tr("无法读取后续提交链", "Could not read the later commits"),
         )?;
         for line in String::from_utf8_lossy(&out).lines() {
             let parts: Vec<&str> = line.split_whitespace().collect();
@@ -1408,7 +1799,7 @@ fn validate_editable_ancestor_chain(
                 continue;
             }
             if parts.len() > 2 {
-                return Err("该提交与 HEAD 之间存在合并提交，无法安全改写线性历史".into());
+                return Err(tr("该提交与 HEAD 之间存在合并提交，无法安全改写线性历史", "There is a merge commit between this commit and HEAD, so the history cannot be safely rewritten").into());
             }
             descendants.push(parts[0].to_owned());
         }
@@ -1430,12 +1821,15 @@ pub fn extract_selected_changes(
 ) -> Result<ExtractChangesOutcome, String> {
     let trimmed_msg = new_message.trim();
     if trimmed_msg.is_empty() {
-        return Err("请输入新提交的说明".into());
+        return Err(tr("请输入新提交的说明", "Enter a message for the new commit").into());
     }
     let checkout = Checkout::read(target)?;
     checkout.ensure_idle()?;
     let head = checkout.head()?;
-    let head_oid = head.oid.as_deref().ok_or("当前分支尚无提交")?;
+    let head_oid = head
+        .oid
+        .as_deref()
+        .ok_or(tr("当前分支尚无提交", "The current branch has no commits"))?;
     let (commit, descendants) =
         validate_editable_ancestor_chain(&checkout, commit_oid, head_oid, files)?;
     let parent_oid = commit.parents.first().map(String::as_str);
@@ -1445,12 +1839,16 @@ pub fn extract_selected_changes(
     let remaining_tree_oid =
         build_tree_without_selected_changes(&checkout, commit_oid, parent_oid, &affected_paths)?;
     if remaining_tree_oid == target_meta.tree_oid {
-        return Err("所选文件在该提交中没有可拆分的差异".into());
+        return Err(tr(
+            "所选文件在该提交中没有可拆分的差异",
+            "The selected files have no changes to split in this commit",
+        )
+        .into());
     }
     if let Some(parent) = parent_oid {
         let parent_meta = read_raw_commit_meta(&checkout, parent)?;
         if remaining_tree_oid == parent_meta.tree_oid {
-            return Err("拆分后原提交将为空，请选择部分变更".into());
+            return Err(tr("拆分后原提交将为空，请选择部分变更", "The original commit would be empty after the split. Select only some of the changes").into());
         }
     }
 
@@ -1497,7 +1895,10 @@ pub fn extract_selected_changes(
         head_oid,
     ]))?;
     if !update.status.success() {
-        return Err(operation_failure("无法更新分支指针", &update));
+        return Err(operation_failure(
+            tr("无法更新分支指针", "Could not update the branch pointer"),
+            &update,
+        ));
     }
 
     Ok(ExtractChangesOutcome {
@@ -1520,7 +1921,10 @@ pub fn drop_selected_changes(
     let checkout = Checkout::read(target)?;
     checkout.ensure_idle()?;
     let head = checkout.head()?;
-    let head_oid = head.oid.as_deref().ok_or("当前分支尚无提交")?;
+    let head_oid = head
+        .oid
+        .as_deref()
+        .ok_or(tr("当前分支尚无提交", "The current branch has no commits"))?;
     let (commit, descendants) =
         validate_editable_ancestor_chain(&checkout, commit_oid, head_oid, files)?;
     let parent_oid = commit.parents.first().map(String::as_str);
@@ -1533,21 +1937,35 @@ pub fn drop_selected_changes(
         for path in &affected_paths {
             status_cmd.arg(path);
         }
-        let dirty = checked(&mut status_cmd, "无法检查受影响文件的工作区状态")?;
+        let dirty = checked(
+            &mut status_cmd,
+            tr(
+                "无法检查受影响文件的工作区状态",
+                "Could not check the working tree state of the affected files",
+            ),
+        )?;
         if !dirty.is_empty() {
             return Err(
-                "所选文件在工作区或暂存区有未提交改动，请先暂存、提交或还原后再丢弃".into(),
+                tr("所选文件在工作区或暂存区有未提交改动，请先暂存、提交或还原后再丢弃", "The selected files have uncommitted changes. Stage, commit or restore them before discarding").into(),
             );
         }
     } else if checkout.dirty_file_count()? > 0 {
-        return Err("改写较早历史提交前，请先提交或暂存（Stash）当前工作区修改".into());
+        return Err(tr(
+            "改写较早历史提交前，请先提交或暂存（Stash）当前工作区修改",
+            "Commit or stash your current changes before rewriting an earlier commit",
+        )
+        .into());
     }
 
     let target_meta = read_raw_commit_meta(&checkout, commit_oid)?;
     let remaining_tree_oid =
         build_tree_without_selected_changes(&checkout, commit_oid, parent_oid, &affected_paths)?;
     if remaining_tree_oid == target_meta.tree_oid {
-        return Err("所选文件在该提交中没有可丢弃的差异".into());
+        return Err(tr(
+            "所选文件在该提交中没有可丢弃的差异",
+            "The selected files have no changes to discard in this commit",
+        )
+        .into());
     }
     let new_target_commit = commit_tree_with_meta(
         &checkout,
@@ -1569,7 +1987,10 @@ pub fn drop_selected_changes(
             head_oid,
         ]))?;
         if !update.status.success() {
-            return Err(operation_failure("无法更新 HEAD 提交", &update));
+            return Err(operation_failure(
+                tr("无法更新 HEAD 提交", "Could not update the HEAD commit"),
+                &update,
+            ));
         }
         // Sync only the affected paths in both index and working tree; untouched dirty files stay intact.
         for path in &affected_paths {
@@ -1579,7 +2000,13 @@ pub fn drop_selected_changes(
                     .args(["restore", "--source=HEAD", "--staged", "--worktree", "--"])
                     .arg(path))?;
                 if !out.status.success() {
-                    return Err(operation_failure("已更新提交，但同步工作区文件失败", &out));
+                    return Err(operation_failure(
+                        tr(
+                            "已更新提交，但同步工作区文件失败",
+                            "The commit was updated, but syncing the working tree files failed",
+                        ),
+                        &out,
+                    ));
                 }
             } else {
                 let out = run(checkout
@@ -1587,7 +2014,13 @@ pub fn drop_selected_changes(
                     .args(["rm", "-f", "--ignore-unmatch", "--"])
                     .arg(path))?;
                 if !out.status.success() {
-                    return Err(operation_failure("已更新提交，但清理新增文件失败", &out));
+                    return Err(operation_failure(
+                        tr(
+                            "已更新提交，但清理新增文件失败",
+                            "The commit was updated, but removing the new files failed",
+                        ),
+                        &out,
+                    ));
                 }
                 let abs = checkout.worktree.root.join(path);
                 if abs.is_file() {
@@ -1607,7 +2040,10 @@ pub fn drop_selected_changes(
             .args(["rebase", "--onto", &new_target_commit, commit_oid]))?;
     if output.status.success() {
         let updated = checkout.head()?;
-        let new_head_oid = updated.oid.ok_or("改写完成后无法读取当前 HEAD")?;
+        let new_head_oid = updated.oid.ok_or(tr(
+            "改写完成后无法读取当前 HEAD",
+            "Could not read HEAD after the rewrite",
+        ))?;
         return Ok(DropChangesOutcome::Dropped { new_head_oid });
     }
     if let Ok(Some(status)) = rebase_ops::read_state(target) {
@@ -1616,5 +2052,11 @@ pub fn drop_selected_changes(
             details: command_details(&output),
         });
     }
-    Err(operation_failure("无法从历史提交中丢弃选定更改", &output))
+    Err(operation_failure(
+        tr(
+            "无法从历史提交中丢弃选定更改",
+            "Could not discard the selected changes from the commit",
+        ),
+        &output,
+    ))
 }

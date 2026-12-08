@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::{HEADS, STALE, WorktreeState, exact_ref_oid, operation_failure, optional_os};
+use super::{HEADS, WorktreeState, exact_ref_oid, operation_failure, optional_os, stale};
 use crate::git::{
     FetchOutcome, checked, commit_oid, config_values, failure, is_oid, line_content, os_string,
     read_command, ref_exists, refspec_match, run, split_at_byte,
@@ -42,26 +42,36 @@ pub enum PullStrategy {
 impl PullStrategy {
     pub fn label(self) -> &'static str {
         match self {
-            Self::FastForwardOnly => {
-                crate::i18n::tr("仅快进（--ff-only）", "Fast-forward (--ff-only)")
-            }
-            Self::Merge => crate::i18n::tr("合并（Merge）", "Merge"),
-            Self::Rebase => crate::i18n::tr("变基（Rebase）", "Rebase"),
+            Self::FastForwardOnly => crate::i18n::tr(
+                tr("仅快进（--ff-only）", "Fast-forward only (--ff-only)"),
+                "Fast-forward (--ff-only)",
+            ),
+            Self::Merge => crate::i18n::tr(tr("合并（Merge）", "Merge"), "Merge"),
+            Self::Rebase => crate::i18n::tr(tr("变基（Rebase）", "Rebase"), "Rebase"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
             Self::FastForwardOnly => crate::i18n::tr(
-                "仅当本地没有分叉提交时快进更新，最安全且不产生额外提交",
+                tr(
+                    "仅当本地没有分叉提交时快进更新，最安全且不产生额外提交",
+                    "Fast-forwards only when there are no diverging local commits. Safest, and creates no extra commit.",
+                ),
                 "Update only when the branch can fast-forward cleanly without extra commits",
             ),
             Self::Merge => crate::i18n::tr(
-                "分叉时创建合并提交整合上游改动，遇冲突进入合并解决流程",
+                tr(
+                    "分叉时创建合并提交整合上游改动，遇冲突进入合并解决流程",
+                    "Creates a merge commit when branches diverge, and goes to conflict resolution if needed.",
+                ),
                 "Create a merge commit when diverged; conflicts open the merge resolver",
             ),
             Self::Rebase => crate::i18n::tr(
-                "将本地提交重放到上游最新提交之上（自动启用 --autostash），保持线性历史",
+                tr(
+                    "将本地提交重放到上游最新提交之上（自动启用 --autostash），保持线性历史",
+                    "Replays local commits on top of the latest upstream commit (--autostash is enabled automatically) to keep history linear.",
+                ),
                 "Replay local commits onto upstream with --autostash to keep history linear",
             ),
         }
@@ -280,10 +290,14 @@ fn preview_push_for_branch(
         .or(preferred_config(root, OsStr::new("remote.pushdefault"))?)
         .unwrap_or_else(|| fetch_remote.clone());
     if remote == "." {
-        return Err("推送目标是同一仓库中的本地分支，请配置推送远端".into());
+        return Err(tr(
+            "推送目标是同一仓库中的本地分支，请配置推送远端",
+            "The push target is a local branch in the same repository. Configure a push remote.",
+        )
+        .into());
     }
     if config_bool(root, &remote_key(&remote, ".mirror"))? {
-        return Err("该远端启用了镜像推送，无法确认单个分支的推送目标".into());
+        return Err(tr("该远端启用了镜像推送，无法确认单个分支的推送目标", "This remote uses mirror push, so the push target of a single branch cannot be confirmed").into());
     }
     let explicit = config_values(root, &remote_key(&remote, ".push"))?;
     let remote_ref = if explicit.is_empty() {
@@ -298,7 +312,11 @@ fn preview_push_for_branch(
         configured_push_ref(&branch_ref, &name, &explicit, is_current_branch)?
     };
     if !remote_ref.as_encoded_bytes().starts_with(HEADS) {
-        return Err("普通推送的目标需要是远端分支".into());
+        return Err(tr(
+            "普通推送的目标需要是远端分支",
+            "A normal push target must be a remote branch",
+        )
+        .into());
     }
     check_ref(root, &remote_ref)?;
     let endpoint = remote_endpoint(&state, &remote, RemoteOperation::Push)?;
@@ -322,7 +340,7 @@ fn preview_push_for_branch(
                 &range,
                 "--",
             ]),
-            "无法读取待推送提交",
+            tr("无法读取待推送提交", "Could not read the commits to push"),
         )
         .ok()?;
         Some(
@@ -356,7 +374,10 @@ fn resolve_target_branch(
 ) -> Result<(OsString, String, bool), String> {
     let Some(req) = requested else {
         let branch = checked_out_branch(state)?.to_os_string();
-        let oid = state.head_oid.clone().ok_or("当前分支尚无提交")?;
+        let oid = state.head_oid.clone().ok_or(tr(
+            "当前分支尚无提交",
+            "The current branch has no commits yet",
+        ))?;
         return Ok((branch, oid, true));
     };
     let name = branch_name(req)?;
@@ -373,11 +394,19 @@ fn resolve_target_branch(
             .canonicalize()
             .unwrap_or_else(|_| state.target.root.clone());
         if path != current_root {
-            return Err(format!(
-                "分支 {} 已在工作树 {} 中检出，请切入该工作树执行拉取",
-                name.to_string_lossy(),
-                crate::platform::display_path(&path).display()
-            ));
+            return Err(if is_zh() {
+                format!(
+                    "分支 {} 已在工作树 {} 中检出，请切入该工作树执行拉取",
+                    name.to_string_lossy(),
+                    crate::platform::display_path(&path).display()
+                )
+            } else {
+                format!(
+                    "Branch {} is checked out in worktree {}. Switch to that worktree to pull.",
+                    name.to_string_lossy(),
+                    crate::platform::display_path(&path).display()
+                )
+            });
         }
     }
     Ok((req.to_os_string(), oid, is_current))
@@ -398,7 +427,10 @@ fn checked_out_worktree_for_branch(
                 "--",
             ])
             .arg(reference),
-        "无法检查分支工作树占用状态",
+        tr(
+            "无法检查分支工作树占用状态",
+            "Could not check whether the branch is used by a worktree",
+        ),
     )?;
     if output.is_empty() {
         return Ok(None);
@@ -420,17 +452,23 @@ fn is_ancestor(state: &WorktreeState, ancestor: &str, descendant: &str) -> Resul
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        _ => Err(failure("无法检查分支提交关系", &output)),
+        _ => Err(failure(
+            tr(
+                "无法检查分支提交关系",
+                "Could not check the branch commit relationship",
+            ),
+            &output,
+        )),
     }
 }
 
 fn checked_out_branch(state: &WorktreeState) -> Result<&OsStr, String> {
-    let branch = state
-        .branch_ref
-        .as_deref()
-        .ok_or("当前处于分离 HEAD 状态")?;
+    let branch = state.branch_ref.as_deref().ok_or(tr(
+        "当前处于分离 HEAD 状态",
+        "Currently in detached HEAD state",
+    ))?;
     if state.head_oid.is_none() {
-        return Err("当前分支尚无提交".into());
+        return Err(tr("当前分支尚无提交", "The current branch has no commits yet").into());
     }
     Ok(branch)
 }
@@ -440,7 +478,7 @@ fn branch_name(reference: &OsStr) -> Result<OsString, String> {
         reference
             .as_encoded_bytes()
             .strip_prefix(HEADS)
-            .ok_or("无效的本地分支引用")?,
+            .ok_or(tr("无效的本地分支引用", "Invalid local branch ref"))?,
     )
 }
 
@@ -470,7 +508,10 @@ fn config_bool(root: &Path, key: &OsStr) -> Result<bool, String> {
     match output.status.code() {
         Some(0) => Ok(line_content(&output.stdout)? == b"true"),
         Some(1) if output.stderr.is_empty() => Ok(false),
-        _ => Err(failure("无法读取 Git 配置", &output)),
+        _ => Err(failure(
+            tr("无法读取 Git 配置", "Could not read Git config"),
+            &output,
+        )),
     }
 }
 
@@ -478,7 +519,10 @@ fn fetch_remote(root: &Path, name: &OsStr) -> Result<OsString, String> {
     if let Some(remote) = preferred_config(root, &branch_key(name, ".remote"))? {
         return Ok(remote);
     }
-    let output = checked(read_command(root).arg("remote"), "无法读取 Git 远端")?;
+    let output = checked(
+        read_command(root).arg("remote"),
+        tr("无法读取 Git 远端", "Could not read the Git remote"),
+    )?;
     if let Ok(remote) = line_content(&output)
         && !remote.contains(&b'\n')
     {
@@ -493,13 +537,29 @@ fn upstream_ref<'a>(
 ) -> Result<&'a OsStr, String> {
     match references {
         [] => Err(match non_current_name {
-            Some(name) => format!("分支 {name} 未设置上游"),
-            None => "当前分支未设置上游".into(),
+            Some(name) => {
+                if is_zh() {
+                    format!("分支 {name} 未设置上游")
+                } else {
+                    format!("Branch {name} has no upstream")
+                }
+            }
+            None => tr("当前分支未设置上游", "The current branch has no upstream").into(),
         }),
         [reference] => Ok(reference),
         _ => Err(match non_current_name {
-            Some(name) => format!("分支 {name} 配置了多个上游，请先选择单一上游"),
-            None => "当前分支配置了多个上游，请先选择单一上游".into(),
+            Some(name) => {
+                if is_zh() {
+                    format!("分支 {name} 配置了多个上游，请先选择单一上游")
+                } else {
+                    format!("Branch {name} has multiple upstreams. Choose a single upstream first.")
+                }
+            }
+            None => tr(
+                "当前分支配置了多个上游，请先选择单一上游",
+                "The current branch has multiple upstreams. Choose a single upstream first.",
+            )
+            .into(),
         }),
     }
 }
@@ -519,7 +579,7 @@ fn default_push_ref(
         b"simple" => {
             let merge = config_values(root, &branch_key(name, ".merge"))?;
             if !merge.is_empty() && upstream_ref(&merge, non_current_name)? != branch {
-                return Err("本地分支与上游分支名称不同，push.default=simple 无法选择目标".into());
+                return Err(tr("本地分支与上游分支名称不同，push.default=simple 无法选择目标", "The local and upstream branch names differ, so push.default=simple cannot pick a target").into());
             }
             Ok(branch.to_os_string())
         }
@@ -530,10 +590,26 @@ fn default_push_ref(
             }
             Ok(upstream_ref(&merge, non_current_name)?.to_os_string())
         }
-        b"upstream" | b"tracking" => Err("push.default=upstream 要求推送到上游远端".into()),
-        b"matching" => Err("push.default=matching 无法确认单个分支的推送目标".into()),
-        b"nothing" => Err("push.default=nothing，未配置推送目标".into()),
-        _ => Err(format!("无法识别 push.default={}", mode.to_string_lossy())),
+        b"upstream" | b"tracking" => Err(tr(
+            "push.default=upstream 要求推送到上游远端",
+            "push.default=upstream requires pushing to the upstream remote",
+        )
+        .into()),
+        b"matching" => Err(tr(
+            "push.default=matching 无法确认单个分支的推送目标",
+            "push.default=matching cannot confirm the push target of a single branch",
+        )
+        .into()),
+        b"nothing" => Err(tr(
+            "push.default=nothing，未配置推送目标",
+            "push.default=nothing, no push target configured",
+        )
+        .into()),
+        _ => Err(if is_zh() {
+            format!("无法识别 push.default={}", mode.to_string_lossy())
+        } else {
+            format!("Unrecognized push.default={}", mode.to_string_lossy())
+        }),
     }
 }
 
@@ -549,20 +625,28 @@ fn configured_push_ref(
     for rule in rules {
         let rule = rule.as_encoded_bytes();
         if rule.starts_with(b"+") {
-            return Err("远端配置了强制推送规则，请检查 remote.*.push".into());
+            return Err(tr(
+                "远端配置了强制推送规则，请检查 remote.*.push",
+                "The remote has a forced push rule. Check remote.*.push.",
+            )
+            .into());
         }
         if let Some(excluded) = rule.strip_prefix(b"^") {
             if (is_current && excluded == b"HEAD")
                 || refspec_match(excluded, branch).is_some()
                 || refspec_match(excluded, short_name).is_some()
             {
-                return Err("远端的推送规则排除了所选分支".into());
+                return Err(tr(
+                    "远端的推送规则排除了所选分支",
+                    "The remote's push rules exclude the selected branch",
+                )
+                .into());
             }
             continue;
         }
         let (source, destination) = split_at_byte(rule, b':').unwrap_or((rule, rule));
         if source.is_empty() || destination.is_empty() {
-            return Err("远端配置了匹配推送或删除引用规则，无法执行单分支推送".into());
+            return Err(tr("远端配置了匹配推送或删除引用规则，无法执行单分支推送", "The remote has a matching-push or delete-ref rule, so a single-branch push cannot run").into());
         }
         let wildcard = source.contains(&b'*');
         let capture = if wildcard {
@@ -580,7 +664,11 @@ fn configured_push_ref(
             destination.to_vec()
         };
         if destination == b"HEAD" || destination.starts_with(b"^") {
-            return Err("配置的推送目标需要是具体的远端分支".into());
+            return Err(tr(
+                "配置的推送目标需要是具体的远端分支",
+                "The configured push target must be a specific remote branch",
+            )
+            .into());
         }
         let destination = if destination.starts_with(b"refs/") {
             os_string(&destination)?
@@ -590,11 +678,21 @@ fn configured_push_ref(
         if let Some(previous) = &target
             && *previous != destination
         {
-            return Err("所选分支配置了多个推送目标".into());
+            return Err(tr(
+                "所选分支配置了多个推送目标",
+                "The selected branch has multiple push targets",
+            )
+            .into());
         }
         target = Some(destination);
     }
-    target.ok_or_else(|| "远端的推送规则没有包含所选分支".into())
+    target.ok_or_else(|| {
+        tr(
+            "远端的推送规则没有包含所选分支",
+            "The remote's push rules do not include the selected branch",
+        )
+        .into()
+    })
 }
 
 fn remote_endpoint(
@@ -608,7 +706,7 @@ fn remote_endpoint(
                 .command()
                 .args(["remote", "get-url", "--push", "--all", "--"])
                 .arg(remote),
-            "无法读取推送远端",
+            tr("无法读取推送远端", "Could not read the push remote"),
         )?
     } else {
         checked(
@@ -616,12 +714,16 @@ fn remote_endpoint(
                 .command()
                 .args(["remote", "get-url", "--"])
                 .arg(remote),
-            "无法读取拉取远端",
+            tr("无法读取拉取远端", "Could not read the fetch remote"),
         )?
     };
     let value = line_content(&output)?;
     if value.is_empty() || value.contains(&b'\n') || value.contains(&b'\r') {
-        return Err("远端需要一个可明确确认的有效地址".into());
+        return Err(tr(
+            "远端需要一个可明确确认的有效地址",
+            "The remote needs a valid URL that can be confirmed",
+        )
+        .into());
     }
     let pack_key = match kind {
         RemoteOperation::Pull => ".uploadpack",
@@ -674,7 +776,11 @@ fn tracking_ref(
                 .is_some_and(|pattern| refspec_match(pattern, source).is_some())
         })
     {
-        return Err("远端的 Fetch 规则排除了所选引用".into());
+        return Err(tr(
+            "远端的 Fetch 规则排除了所选引用",
+            "The remote's fetch rules exclude the selected ref",
+        )
+        .into());
     }
     for rule in rules {
         let rule = rule.as_encoded_bytes();
@@ -707,7 +813,7 @@ fn tracking_ref(
                 .get(..prefix.len())
                 .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
         }) {
-            return Err("远端的跟踪引用与本地 Git 引用冲突，无法安全更新".into());
+            return Err(tr("远端的跟踪引用与本地 Git 引用冲突，无法安全更新", "The remote's tracking ref conflicts with a local Git ref, so it cannot be updated safely").into());
         }
         direct_ref(state, &name)?;
         return Ok(Some(name));
@@ -717,11 +823,15 @@ fn tracking_ref(
 
 fn check_ref(root: &Path, reference: &OsStr) -> Result<(), String> {
     if !reference.as_encoded_bytes().starts_with(b"refs/") {
-        return Err("操作需要完整的 Git 引用名".into());
+        return Err(tr(
+            "操作需要完整的 Git 引用名",
+            "The operation needs a full Git ref name",
+        )
+        .into());
     }
     checked(
         read_command(root).arg("check-ref-format").arg(reference),
-        "无效的 Git 引用名",
+        tr("无效的 Git 引用名", "Invalid Git ref name"),
     )
     .map(|_| ())
 }
@@ -733,8 +843,15 @@ fn direct_ref(state: &WorktreeState, reference: &OsStr) -> Result<(), String> {
         .arg(reference))?;
     match lookup.status.code() {
         Some(1) => Ok(()),
-        Some(0) => Err("目标跟踪引用是符号引用，无法安全更新".into()),
-        _ => Err(failure("无法检查跟踪引用", &lookup)),
+        Some(0) => Err(tr(
+            "目标跟踪引用是符号引用，无法安全更新",
+            "The target tracking ref is a symbolic ref, so it cannot be updated safely",
+        )
+        .into()),
+        _ => Err(failure(
+            tr("无法检查跟踪引用", "Could not check the tracking ref"),
+            &lookup,
+        )),
     }
 }
 
@@ -792,9 +909,15 @@ fn verify_preview(preview: &RemotePreview) -> Result<(), String> {
             preview_push_branch(preview.worktree(), preview.branch_ref())
         }
     }
-    .map_err(|reason| format!("{STALE}（{reason}）"))?;
+    .map_err(|reason| {
+        if is_zh() {
+            format!("{}（{reason}）", stale())
+        } else {
+            format!("{} ({reason})", stale())
+        }
+    })?;
     if current != *preview {
-        return Err(STALE.into());
+        return Err(stale().into());
     }
     Ok(())
 }
@@ -812,7 +935,7 @@ fn integrate_pull(
     if !preview.is_current_branch {
         if strategy != PullStrategy::FastForwardOnly {
             return Err(
-                "非当前检出分支仅支持快进更新（--ff-only），请先检出该分支后再合并或变基".into(),
+                tr("非当前检出分支仅支持快进更新（--ff-only），请先检出该分支后再合并或变基", "A branch that is not checked out can only be fast-forwarded (--ff-only). Check it out first, then merge or rebase.").into(),
             );
         }
         return fast_forward_non_current(preview, oid).map(PullIntegration::Updated);
@@ -833,14 +956,21 @@ fn fast_forward_non_current(preview: &RemotePreview, oid: &str) -> Result<String
             .to_string_lossy()
             .trim_start_matches("refs/heads/")
             .to_owned();
-        return Err(format!(
-            "分支 {short} 已在工作树 {} 中检出，请切入该工作树执行拉取",
-            crate::platform::display_path(&path).display()
-        ));
+        return Err(if is_zh() {
+            format!(
+                "分支 {short} 已在工作树 {} 中检出，请切入该工作树执行拉取",
+                crate::platform::display_path(&path).display()
+            )
+        } else {
+            format!(
+                "Branch {short} is checked out in worktree {}. Switch to that worktree to pull.",
+                crate::platform::display_path(&path).display()
+            )
+        });
     }
     let old = preview.head_oid();
     if exact_ref_oid(state, &preview.branch_ref)? != old {
-        return Err(STALE.into());
+        return Err(stale().into());
     }
     if old == oid {
         return Ok(oid.to_owned());
@@ -853,7 +983,13 @@ fn fast_forward_non_current(preview: &RemotePreview, oid: &str) -> Result<String
             .arg(oid)
             .arg(old))?;
         if !output.status.success() {
-            return Err(operation_failure("无法快进更新本地分支", &output));
+            return Err(operation_failure(
+                tr(
+                    "无法快进更新本地分支",
+                    "Could not fast-forward the local branch",
+                ),
+                &output,
+            ));
         }
         return Ok(oid.to_owned());
     }
@@ -865,9 +1001,15 @@ fn fast_forward_non_current(preview: &RemotePreview, oid: &str) -> Result<String
         .to_string_lossy()
         .trim_start_matches("refs/heads/")
         .to_owned();
-    Err(format!(
-        "本地分支 {short} 与上游已分叉，无法在不检出的情况下快进更新，请先检出该分支后选择合并（Merge）或变基（Rebase）拉取"
-    ))
+    Err(if is_zh() {
+        format!(
+            "本地分支 {short} 与上游已分叉，无法在不检出的情况下快进更新，请先检出该分支后选择合并（Merge）或变基（Rebase）拉取"
+        )
+    } else {
+        format!(
+            "Local branch {short} has diverged from its upstream, so it cannot be fast-forwarded without checking it out. Check it out first, then pull with Merge or Rebase."
+        )
+    })
 }
 
 fn integrate_pull_merge(preview: &RemotePreview, oid: &str) -> Result<PullIntegration, String> {
@@ -904,7 +1046,10 @@ fn integrate_pull_merge(preview: &RemotePreview, oid: &str) -> Result<PullIntegr
     {
         return Ok(PullIntegration::Conflict);
     }
-    Err(operation_failure("无法合并上游提交", &output))
+    Err(operation_failure(
+        tr("无法合并上游提交", "Could not merge the upstream commits"),
+        &output,
+    ))
 }
 
 fn integrate_pull_rebase(preview: &RemotePreview, oid: &str) -> Result<PullIntegration, String> {
@@ -947,11 +1092,17 @@ fn integrate_pull_rebase(preview: &RemotePreview, oid: &str) -> Result<PullInteg
         || stderr_text.contains("autostash")
     {
         return Err(
-            "变基已完成，但恢复自动暂存（autostash）的本地改动时发生冲突，请在 Commit 面板解决冲突并检查工作区"
+            tr("变基已完成，但恢复自动暂存（autostash）的本地改动时发生冲突，请在 Commit 面板解决冲突并检查工作区", "Rebase finished, but restoring your autostashed local changes caused conflicts. Resolve them in the Commit panel and check the working tree.")
                 .into(),
         );
     }
-    Err(operation_failure("无法变基到上游提交", &output))
+    Err(operation_failure(
+        tr(
+            "无法变基到上游提交",
+            "Could not rebase onto the upstream commits",
+        ),
+        &output,
+    ))
 }
 
 fn run_pull(
@@ -987,7 +1138,14 @@ fn run_pull(
     let mut fetched = None;
     on_progress(RemoteProgress {
         percent: None,
-        detail: tr("正在连接远端并拉取数据…", "Connecting to remote…").to_owned(),
+        detail: tr(
+            tr(
+                "正在连接远端并拉取数据…",
+                "Connecting to the remote and fetching...",
+            ),
+            "Connecting to remote…",
+        )
+        .to_owned(),
     });
     let result = fetch_for_pull(preview, &temporary_ref, on_progress).and_then(|oid| {
         // Network I/O can outlast a checkout, a commit, or a configuration edit.
@@ -1017,7 +1175,10 @@ fn run_pull(
         state
             .command()
             .args(["update-ref", "--no-deref", "-d", &temporary_ref]),
-        "无法清理拉取使用的临时引用",
+        tr(
+            "无法清理拉取使用的临时引用",
+            "Could not clean up the temporary refs used for the fetch",
+        ),
     );
     match (result, cleanup) {
         (Ok(PullIntegration::Updated(head_oid)), Ok(_)) => {
@@ -1027,11 +1188,19 @@ fn run_pull(
             Ok(RemoteOutcome::PulledWithConflict { strategy, fetched })
         }
         (Ok(PullIntegration::Updated(oid)), Err(cleanup)) => Err(Box::new(RemoteFailure {
-            message: format!("已拉取至提交 {oid}。{cleanup}"),
+            message: if is_zh() {
+                format!("已拉取至提交 {oid}。{cleanup}")
+            } else {
+                format!("Fetched up to commit {oid}. {cleanup}")
+            },
             fetched,
         })),
         (Ok(PullIntegration::Conflict), Err(cleanup)) => Err(Box::new(RemoteFailure {
-            message: format!("拉取已产生冲突，请在冲突横幅中处理。{cleanup}"),
+            message: if is_zh() {
+                format!("拉取已产生冲突，请在冲突横幅中处理。{cleanup}")
+            } else {
+                format!("The pull caused conflicts. Resolve them in the conflict banner. {cleanup}")
+            },
             fetched,
         })),
         (Err(reason), Ok(_)) => Err(Box::new(RemoteFailure {
@@ -1039,7 +1208,11 @@ fn run_pull(
             fetched,
         })),
         (Err(reason), Err(cleanup)) => Err(Box::new(RemoteFailure {
-            message: format!("{reason}。{cleanup}"),
+            message: if is_zh() {
+                format!("{reason}。{cleanup}")
+            } else {
+                format!("{reason}. {cleanup}")
+            },
             fetched,
         })),
     }
@@ -1047,11 +1220,24 @@ fn run_pull(
 
 fn integrate_stage_label(strategy: PullStrategy) -> &'static str {
     match strategy {
-        PullStrategy::FastForwardOnly => {
-            tr("正在快进更新本地分支…", "Fast-forwarding local branch…")
-        }
-        PullStrategy::Merge => tr("正在合并远端提交…", "Merging remote commits…"),
-        PullStrategy::Rebase => tr("正在变基到上游提交…", "Rebasing onto upstream…"),
+        PullStrategy::FastForwardOnly => tr(
+            tr(
+                "正在快进更新本地分支…",
+                "Fast-forwarding the local branch...",
+            ),
+            "Fast-forwarding local branch…",
+        ),
+        PullStrategy::Merge => tr(
+            tr("正在合并远端提交…", "Merging remote commits..."),
+            "Merging remote commits…",
+        ),
+        PullStrategy::Rebase => tr(
+            tr(
+                "正在变基到上游提交…",
+                "Rebasing onto the upstream commits...",
+            ),
+            "Rebasing onto upstream…",
+        ),
     }
 }
 
@@ -1108,7 +1294,10 @@ fn fetch_for_pull(
     let output = run_streaming_progress(&mut command, on_progress)?;
     if !output.status.success() {
         return Err(redact_error(
-            &failure("无法拉取上游引用", &output),
+            &failure(
+                tr("无法拉取上游引用", "Could not fetch the upstream ref"),
+                &output,
+            ),
             endpoint,
         ));
     }
@@ -1147,7 +1336,10 @@ fn update_tracking_ref(
     }
     let current = optional_tracking_oid(state, reference)?;
     if current.as_deref() == before {
-        return Err(failure("无法更新跟踪引用", &output));
+        return Err(failure(
+            tr("无法更新跟踪引用", "Could not update the tracking ref"),
+            &output,
+        ));
     }
     Ok(current.as_deref() == Some(oid))
 }
@@ -1161,7 +1353,11 @@ fn run_push(
     let push_oid = match options.up_to_oid.as_deref() {
         Some(raw) => {
             if !is_oid(raw.as_bytes()) {
-                return Err("指定的推送上界提交 ID 无效".into());
+                return Err(tr(
+                    "指定的推送上界提交 ID 无效",
+                    "The given push upper-bound commit ID is invalid",
+                )
+                .into());
             }
             let resolved = commit_oid(&preview.state.target.root, OsStr::new(raw))?;
             let mut ancestor = preview.state.command();
@@ -1169,7 +1365,7 @@ fn run_push(
             let check =
                 run(ancestor.args(["merge-base", "--is-ancestor", &resolved, preview.head_oid()]))?;
             if !check.status.success() {
-                return Err("所选提交不在当前分支的历史祖先链中，无法作为推送上界".into());
+                return Err(tr("所选提交不在当前分支的历史祖先链中，无法作为推送上界", "The selected commit is not an ancestor of the current branch, so it cannot be the push upper bound").into());
             }
             resolved
         }
@@ -1177,7 +1373,14 @@ fn run_push(
     };
     on_progress(RemoteProgress {
         percent: None,
-        detail: tr("正在连接远端并推送提交…", "Connecting to remote…").to_owned(),
+        detail: tr(
+            tr(
+                "正在连接远端并推送提交…",
+                "Connecting to the remote and pushing commits...",
+            ),
+            "Connecting to remote…",
+        )
+        .to_owned(),
     });
     let mut command = preview.state.command();
     pin_endpoint(&mut command, preview, endpoint);
@@ -1197,7 +1400,7 @@ fn run_push(
     ]);
     if options.force_with_lease {
         if preview.tracking_ref.is_none() {
-            return Err("当前远端未配置本地跟踪引用，无法安全使用 Force-with-lease".into());
+            return Err(tr("当前远端未配置本地跟踪引用，无法安全使用 Force-with-lease", "The remote has no local tracking ref configured, so Force-with-lease cannot be used safely").into());
         }
         // 使用预览期固化的跟踪引用 OID；若尚无本地跟踪记录则以空期望值要求远端引用不存在，绝不降级为无保护强推。
         let mut lease = OsString::from("--force-with-lease=");
@@ -1231,17 +1434,20 @@ fn run_push(
         .arg(refspec);
     let output = run_streaming_progress(&mut command, on_progress)?;
     if !output.status.success() {
-        let reason = failure("推送失败", &output);
+        let reason = failure(tr("推送失败", "Push failed"), &output);
         if let Some(detail) = output
             .stdout
             .split(|&byte| byte == b'\n')
             .filter(|line| line.starts_with(b"!\t"))
             .find_map(|line| line.split(|&byte| byte == b'\t').nth(2))
         {
-            return Err(redact_error(
-                &format!("{}。{reason}", String::from_utf8_lossy(detail)),
-                endpoint,
-            ));
+            let detail = String::from_utf8_lossy(detail);
+            let text = if is_zh() {
+                format!("{detail}。{reason}")
+            } else {
+                format!("{detail}. {reason}")
+            };
+            return Err(redact_error(&text, endpoint));
         }
         return Err(redact_error(&reason, endpoint));
     }
@@ -1348,14 +1554,46 @@ fn run_streaming_progress(
 fn parse_git_progress_line(line: &str) -> Option<RemoteProgress> {
     let cleaned = line.strip_prefix("remote:").unwrap_or(line).trim();
     let (prefix, zh_stage, en_stage) = [
-        ("Receiving objects:", "接收对象", "Receiving objects"),
-        ("Resolving deltas:", "处理增量", "Resolving deltas"),
-        ("Writing objects:", "写入对象", "Writing objects"),
-        ("Compressing objects:", "压缩对象", "Compressing objects"),
-        ("Counting objects:", "统计对象", "Counting objects"),
-        ("Enumerating objects:", "枚举对象", "Enumerating objects"),
-        ("Unpacking objects:", "解包对象", "Unpacking objects"),
-        ("Updating files:", "更新文件", "Updating files"),
+        (
+            "Receiving objects:",
+            tr("接收对象", "Receiving objects"),
+            "Receiving objects",
+        ),
+        (
+            "Resolving deltas:",
+            tr("处理增量", "Resolving deltas"),
+            "Resolving deltas",
+        ),
+        (
+            "Writing objects:",
+            tr("写入对象", "Writing objects"),
+            "Writing objects",
+        ),
+        (
+            "Compressing objects:",
+            tr("压缩对象", "Compressing objects"),
+            "Compressing objects",
+        ),
+        (
+            "Counting objects:",
+            tr("统计对象", "Counting objects"),
+            "Counting objects",
+        ),
+        (
+            "Enumerating objects:",
+            tr("枚举对象", "Enumerating objects"),
+            "Enumerating objects",
+        ),
+        (
+            "Unpacking objects:",
+            tr("解包对象", "Unpacking objects"),
+            "Unpacking objects",
+        ),
+        (
+            "Updating files:",
+            tr("更新文件", "Updating files"),
+            "Updating files",
+        ),
     ]
     .into_iter()
     .find_map(|(key, zh, en)| cleaned.strip_prefix(key).map(|rest| (rest.trim(), zh, en)))?;

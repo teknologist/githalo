@@ -4,6 +4,7 @@ use std::{
 };
 
 use super::{Event, Panel, Workspace, daily::Effect};
+use crate::i18n::{is_zh, tr};
 use crate::{
     shelf::{self, ShelfEntry, ShelfFile, ShelfSnapshot, UnshelveOutcome},
     worktree::WorktreeTarget,
@@ -159,11 +160,19 @@ impl Workspace {
             } => {
                 self.write(target.clone(), move || {
                     let entry = shelf::shelve_files(&target, &name, &paths, keep_local)?;
-                    Ok(Effect::Changed(format!(
-                        "已搁置 {} 个文件到 Shelf（{}）",
-                        entry.files.len(),
-                        entry.name
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!(
+                            "已搁置 {} 个文件到 Shelf（{}）",
+                            entry.files.len(),
+                            entry.name
+                        )
+                    } else {
+                        format!(
+                            "Shelved {} files to the shelf ({})",
+                            entry.files.len(),
+                            entry.name
+                        )
+                    }))
                 });
             }
             ShelfAction::Unshelve {
@@ -179,13 +188,20 @@ impl Workspace {
             } => self.restore_shelf(snapshot, entry, Some(paths), keep_entry),
             ShelfAction::Delete { snapshot, entry } => {
                 if self.shelves.loading || !self.current_shelf_snapshot(&snapshot) {
-                    self.daily_error("工作树或 Shelf 列表已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "工作树或 Shelf 列表已变化，请刷新后再试",
+                        "The worktree or shelf list changed. Refresh and try again",
+                    ));
                     return;
                 }
                 let name = entry.name.clone();
                 self.write(snapshot.worktree().clone(), move || {
                     shelf::delete_shelf(&snapshot, &entry)?;
-                    Ok(Effect::Changed(format!("已删除 Shelf「{name}」")))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已删除 Shelf「{name}」")
+                    } else {
+                        format!("Deleted shelf \"{name}\"")
+                    }))
                 });
             }
         }
@@ -199,7 +215,10 @@ impl Workspace {
         keep_entry: bool,
     ) {
         if self.shelves.loading || !self.current_shelf_snapshot(&snapshot) {
-            self.daily_error("工作树或 Shelf 列表已变化，请刷新后再试");
+            self.daily_error(tr(
+                "工作树或 Shelf 列表已变化，请刷新后再试",
+                "The worktree or shelf list changed. Refresh and try again",
+            ));
             return;
         }
         let name = entry.name.clone();
@@ -209,11 +228,15 @@ impl Workspace {
                 None => shelf::unshelve(&snapshot, &entry, keep_entry)?,
             };
             let tail = if kept {
-                "（原条目已保留）"
+                tr("（原条目已保留）", " (original entry kept)")
             } else {
-                "（已移出 Shelf）"
+                tr("（已移出 Shelf）", " (removed from the shelf)")
             };
-            Ok(Effect::Changed(format!("已恢复 Shelf「{name}」{tail}")))
+            Ok(Effect::Changed(if is_zh() {
+                format!("已恢复 Shelf「{name}」{tail}")
+            } else {
+                format!("Restored shelf \"{name}\"{tail}")
+            }))
         });
     }
 

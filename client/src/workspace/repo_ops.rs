@@ -14,6 +14,7 @@ use crate::{
         self, DropChangesOutcome, ResetMode, ResetPreview, RevertAbortOutcome, RevertOptions,
         RevertOutcome, RevertPreview, RevertStatus, TagInfo,
     },
+    i18n::{is_zh, tr},
     merge_ops::{self, MergeAbortOutcome, MergeMode, MergeOutcome, MergePreview, MergeStatus},
     rebase_ops::{
         self, InteractiveRebasePreview, RebaseAbortOutcome, RebaseOutcome, RebasePreview,
@@ -606,11 +607,19 @@ impl Workspace {
             RepoOpAction::UndoLastCommit { target, head_oid } => {
                 self.write(target.clone(), move || {
                     let outcome = history_ops::undo_last_commit(&target, &head_oid)?;
-                    Ok(Effect::Changed(format!(
-                        "已撤销提交 {}（{}），更改已保留在暂存区",
-                        short_oid(&outcome.undone_oid),
-                        outcome.undone_subject
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!(
+                            "已撤销提交 {}（{}），更改已保留在暂存区",
+                            short_oid(&outcome.undone_oid),
+                            outcome.undone_subject
+                        )
+                    } else {
+                        format!(
+                            "Undid commit {} ({}); changes kept in the index",
+                            short_oid(&outcome.undone_oid),
+                            outcome.undone_subject
+                        )
+                    }))
                 });
             }
             RepoOpAction::PrepareReset { target, oid } => {
@@ -631,22 +640,36 @@ impl Workspace {
                     .filter(|_| self.repo_ops.preview_id == preview_id)
                     .cloned()
                 else {
-                    self.daily_error("Reset 预览已过期，请重新选择目标提交");
+                    self.daily_error(tr(
+                        "Reset 预览已过期，请重新选择目标提交",
+                        "Reset preview is out of date. Choose the target commit again.",
+                    ));
                     return;
                 };
                 if self.current_target().as_ref() != Some(preview.worktree()) {
-                    self.daily_error("工作树已变更，请重新核对 Reset 目标");
+                    self.daily_error(tr(
+                        "工作树已变更，请重新核对 Reset 目标",
+                        "The worktree changed. Check the reset target again.",
+                    ));
                     return;
                 }
                 let target = preview.worktree().clone();
                 self.cancel_repo_op_preview();
                 self.write(target, move || {
                     let new_head = history_ops::execute_reset(&preview, mode)?;
-                    Ok(Effect::Changed(format!(
-                        "已执行 {} Reset 至 {}",
-                        mode.short_name(),
-                        short_oid(&new_head)
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!(
+                            "已执行 {} Reset 至 {}",
+                            mode.short_name(),
+                            short_oid(&new_head)
+                        )
+                    } else {
+                        format!(
+                            "Ran {} reset to {}",
+                            mode.short_name(),
+                            short_oid(&new_head)
+                        )
+                    }))
                 });
             }
             RepoOpAction::PrepareRevert { target, oid } => {
@@ -670,22 +693,30 @@ impl Workspace {
                     .filter(|_| self.repo_ops.preview_id == preview_id)
                     .cloned()
                 else {
-                    self.daily_error("Revert 预览已过期，请重新选择提交");
+                    self.daily_error(tr(
+                        "Revert 预览已过期，请重新选择提交",
+                        "Revert preview is out of date. Choose the commit again.",
+                    ));
                     return;
                 };
                 if self.current_target().as_ref() != Some(preview.worktree()) {
-                    self.daily_error("工作树已变更，请重新核对 Revert 目标");
+                    self.daily_error(tr(
+                        "工作树已变更，请重新核对 Revert 目标",
+                        "The worktree changed. Check the revert target again.",
+                    ));
                     return;
                 }
                 let target = preview.worktree().clone();
                 self.cancel_repo_op_preview();
                 self.write(target, move || {
                     let message = match history_ops::execute_revert(&preview, &options)? {
-                        RevertOutcome::Reverted { new_head_oid } => format!(
-                            "已创建反向提交 {}（回退 {}）",
+                        RevertOutcome::Reverted { new_head_oid } => if is_zh() { format!("已创建反向提交 {}（回退 {}）",
                             short_oid(&new_head_oid),
                             short_oid(&preview.commit().oid)
-                        ),
+                        ) } else { format!("Created revert commit {} (reverts {})",
+                            short_oid(&new_head_oid),
+                            short_oid(&preview.commit().oid)
+                        ) },
                         RevertOutcome::Stopped { status, .. } => {
                             if !status.conflicts().is_empty() {
                                 let names: Vec<_> = status
@@ -693,18 +724,21 @@ impl Workspace {
                                     .iter()
                                     .map(|p| p.display().to_string())
                                     .collect();
-                                format!(
-                                    "Revert 遇到冲突（{} 个文件：{}），请解决冲突后继续或中止",
+                                if is_zh() { format!("Revert 遇到冲突（{} 个文件：{}），请解决冲突后继续或中止",
                                     names.len(),
                                     names.join("、")
-                                )
+                                ) } else { format!("Revert hit conflicts ({} files: {}). Resolve them, then continue or abort.",
+                                    names.len(),
+                                    names.join(", ")
+                                ) }
                             } else if status.is_empty_commit() {
-                                format!(
-                                    "Revert {} 未产生新变更（空提交），可选择中止",
+                                if is_zh() { format!("Revert {} 未产生新变更（空提交），可选择中止",
                                     short_oid(status.revert_head())
-                                )
+                                ) } else { format!("Revert of {} produced no changes (empty commit). You can abort.",
+                                    short_oid(status.revert_head())
+                                ) }
                             } else {
-                                format!("Revert {} 已暂停", short_oid(status.revert_head()))
+                                if is_zh() { format!("Revert {} 已暂停", short_oid(status.revert_head())) } else { format!("Revert of {} is paused", short_oid(status.revert_head())) }
                             }
                         }
                     };
@@ -716,11 +750,17 @@ impl Workspace {
                 oids_newest_first,
             } => {
                 if self.current_target().as_ref() != Some(&target) {
-                    self.daily_error("工作树已变更，请重新核对 Revert 目标");
+                    self.daily_error(tr(
+                        "工作树已变更，请重新核对 Revert 目标",
+                        "The worktree changed. Check the revert target again.",
+                    ));
                     return;
                 }
                 if self.writing(target.id) {
-                    self.daily_error("此工作树的 Git 操作仍在进行");
+                    self.daily_error(tr(
+                        "此工作树的 Git 操作仍在进行",
+                        "A Git operation is still running in this worktree",
+                    ));
                     return;
                 }
                 self.cancel_repo_op_preview();
@@ -730,10 +770,11 @@ impl Workspace {
                     let message =
                         match history_ops::execute_revert_batch(&target_clone, &oids_newest_first)?
                         {
-                            RevertOutcome::Reverted { new_head_oid } => format!(
-                                "已批量 Revert {count} 条提交，当前 HEAD {}",
+                            RevertOutcome::Reverted { new_head_oid } => if is_zh() { format!("已批量 Revert {count} 条提交，当前 HEAD {}",
                                 short_oid(&new_head_oid)
-                            ),
+                            ) } else { format!("Reverted {count} commits, HEAD is now {}",
+                                short_oid(&new_head_oid)
+                            ) },
                             RevertOutcome::Stopped { status, .. } => {
                                 if !status.conflicts().is_empty() {
                                     let names: Vec<_> = status
@@ -741,17 +782,21 @@ impl Workspace {
                                         .iter()
                                         .map(|p| p.display().to_string())
                                         .collect();
-                                    format!(
-                                        "批量 Revert 在 {} 遇到冲突（{} 个文件：{}），请解决冲突后继续或中止",
+                                    if is_zh() { format!("批量 Revert 在 {} 遇到冲突（{} 个文件：{}），请解决冲突后继续或中止",
                                         short_oid(status.revert_head()),
                                         names.len(),
                                         names.join("、")
-                                    )
+                                    ) } else { format!("Batch revert hit conflicts at {} ({} files: {}). Resolve them, then continue or abort.",
+                                        short_oid(status.revert_head()),
+                                        names.len(),
+                                        names.join(", ")
+                                    ) }
                                 } else {
-                                    format!(
-                                        "批量 Revert 在 {} 已暂停，请检查状态后继续或中止",
+                                    if is_zh() { format!("批量 Revert 在 {} 已暂停，请检查状态后继续或中止",
                                         short_oid(status.revert_head())
-                                    )
+                                    ) } else { format!("Batch revert paused at {}. Check the state, then continue or abort.",
+                                        short_oid(status.revert_head())
+                                    ) }
                                 }
                             }
                         };
@@ -760,31 +805,50 @@ impl Workspace {
             }
             RepoOpAction::MarkRevertResolved { status, path } => {
                 if self.repo_ops.loading || !self.current_revert_status(&status) {
-                    self.daily_error("Revert 状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "Revert 状态已变化，请刷新后再试",
+                        "Revert state changed. Refresh and try again.",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 let label = path.display().to_string();
                 self.write(target, move || {
                     history_ops::mark_revert_resolved(&status, &path)?;
-                    Ok(Effect::IndexChanged(format!(
-                        "已标记冲突文件已解决：{label}"
-                    )))
+                    Ok(Effect::IndexChanged(if is_zh() {
+                        format!("已标记冲突文件已解决：{label}")
+                    } else {
+                        format!("Marked conflicted files as resolved: {label}")
+                    }))
                 });
             }
             RepoOpAction::ContinueRevert { status } => {
                 if self.repo_ops.loading || !self.current_revert_status(&status) {
-                    self.daily_error("Revert 状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "Revert 状态已变化，请刷新后再试",
+                        "Revert state changed. Refresh and try again.",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 self.write(target, move || {
                     let message = match history_ops::continue_revert(&status)? {
                         RevertOutcome::Reverted { new_head_oid } => {
-                            format!("已继续完成 Revert，新提交 {}", short_oid(&new_head_oid))
+                            if is_zh() {
+                                format!("已继续完成 Revert，新提交 {}", short_oid(&new_head_oid))
+                            } else {
+                                format!("Revert finished, new commit {}", short_oid(&new_head_oid))
+                            }
                         }
                         RevertOutcome::Stopped { status: next, .. } => {
-                            format!("Revert {} 仍处于暂停状态", short_oid(next.revert_head()))
+                            if is_zh() {
+                                format!("Revert {} 仍处于暂停状态", short_oid(next.revert_head()))
+                            } else {
+                                format!(
+                                    "Revert of {} is still paused",
+                                    short_oid(next.revert_head())
+                                )
+                            }
                         }
                     };
                     Ok(Effect::Changed(message))
@@ -792,17 +856,21 @@ impl Workspace {
             }
             RepoOpAction::AbortRevert { status } => {
                 if self.repo_ops.loading || !self.current_revert_status(&status) {
-                    self.daily_error("Revert 状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "Revert 状态已变化，请刷新后再试",
+                        "Revert state changed. Refresh and try again.",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 self.write(target, move || {
                     let RevertAbortOutcome::Aborted { head_oid } =
                         history_ops::abort_revert(&status)?;
-                    Ok(Effect::Changed(format!(
-                        "已中止 Revert，恢复至 {}",
-                        short_oid(&head_oid)
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已中止 Revert，恢复至 {}", short_oid(&head_oid))
+                    } else {
+                        format!("Revert aborted, restored to {}", short_oid(&head_oid))
+                    }))
                 });
             }
             RepoOpAction::PrepareMerge { target, source_ref } => {
@@ -824,11 +892,17 @@ impl Workspace {
                     .filter(|_| self.repo_ops.preview_id == preview_id)
                     .cloned()
                 else {
-                    self.daily_error("合并预览已过期，请重新选择分支");
+                    self.daily_error(tr(
+                        "合并预览已过期，请重新选择分支",
+                        "Merge preview is out of date. Choose the branch again.",
+                    ));
                     return;
                 };
                 if self.current_target().as_ref() != Some(preview.worktree()) {
-                    self.daily_error("工作树已变更，请重新核对合并目标");
+                    self.daily_error(tr(
+                        "工作树已变更，请重新核对合并目标",
+                        "The worktree changed. Check the merge target again.",
+                    ));
                     return;
                 }
                 let target = preview.worktree().clone();
@@ -836,74 +910,90 @@ impl Workspace {
                 self.write(target, move || {
                     let source = preview.source_display().to_owned();
                     match merge_ops::execute(&preview, mode)? {
-                        MergeOutcome::AlreadyUpToDate => Ok(Effect::Changed(format!(
-                            "当前分支已包含 {source} 的全部提交，无需合并"
-                        ))),
+                        MergeOutcome::AlreadyUpToDate => Ok(Effect::Changed(if is_zh() { format!("当前分支已包含 {source} 的全部提交，无需合并"
+                        ) } else { format!("The current branch already contains all commits from {source}. Nothing to merge."
+                        ) })),
                         MergeOutcome::FastForwarded { new_head_oid } => Ok(Effect::Changed(
-                            format!("已快进合并 {source} 至 {}", short_oid(&new_head_oid)),
+                            if is_zh() { format!("已快进合并 {source} 至 {}", short_oid(&new_head_oid)) } else { format!("Fast-forwarded {source} to {}", short_oid(&new_head_oid)) },
                         )),
-                        MergeOutcome::Merged { new_head_oid } => Ok(Effect::Changed(format!(
-                            "已合并 {source}，合并提交 {}",
+                        MergeOutcome::Merged { new_head_oid } => Ok(Effect::Changed(if is_zh() { format!("已合并 {source}，合并提交 {}",
                             short_oid(&new_head_oid)
-                        ))),
-                        MergeOutcome::Squashed => Ok(Effect::Changed(format!(
-                            "已压缩合并 {source} 到暂存区，请前往 Commit 页提交"
-                        ))),
+                        ) } else { format!("Merged {source}, merge commit {}",
+                            short_oid(&new_head_oid)
+                        ) })),
+                        MergeOutcome::Squashed => Ok(Effect::Changed(if is_zh() { format!("已压缩合并 {source} 到暂存区，请前往 Commit 页提交"
+                        ) } else { format!("Squash-merged {source} into the index. Go to the Commit page to commit."
+                        ) })),
                         MergeOutcome::Stopped { status, .. } => {
                             let names: Vec<_> = status
                                 .conflicts()
                                 .iter()
                                 .map(|p| p.display().to_string())
                                 .collect();
-                            Ok(Effect::Conflicted(format!(
-                                "合并 {source} 遇到冲突（{} 个文件：{}），请解决冲突后完成合并或中止",
+                            Ok(Effect::Conflicted(if is_zh() { format!("合并 {source} 遇到冲突（{} 个文件：{}），请解决冲突后完成合并或中止",
                                 names.len(),
                                 names.join("、")
-                            )))
+                            ) } else { format!("Merging {source} hit conflicts ({} files: {}). Resolve them, then finish or abort the merge.",
+                                names.len(),
+                                names.join(", ")
+                            ) }))
                         }
                     }
                 });
             }
             RepoOpAction::MarkMergeResolved { status, path } => {
                 if self.repo_ops.loading || !self.current_merge_status(&status) {
-                    self.daily_error("合并状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "合并状态已变化，请刷新后再试",
+                        "Merge state changed. Refresh and try again.",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 let label = path.display().to_string();
                 self.write(target, move || {
                     merge_ops::mark_resolved(&status, &path)?;
-                    Ok(Effect::IndexChanged(format!(
-                        "已标记冲突文件已解决：{label}"
-                    )))
+                    Ok(Effect::IndexChanged(if is_zh() {
+                        format!("已标记冲突文件已解决：{label}")
+                    } else {
+                        format!("Marked conflicted files as resolved: {label}")
+                    }))
                 });
             }
             RepoOpAction::CommitMerge { status, message } => {
                 if self.repo_ops.loading || !self.current_merge_status(&status) {
-                    self.daily_error("合并状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "合并状态已变化，请刷新后再试",
+                        "Merge state changed. Refresh and try again.",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 self.write(target, move || {
                     let oid = merge_ops::commit_merge(&status, message.as_deref())?;
-                    Ok(Effect::Changed(format!(
-                        "已完成合并提交 {}",
-                        short_oid(&oid)
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已完成合并提交 {}", short_oid(&oid))
+                    } else {
+                        format!("Merge commit completed {}", short_oid(&oid))
+                    }))
                 });
             }
             RepoOpAction::AbortMerge { status } => {
                 if self.repo_ops.loading || !self.current_merge_status(&status) {
-                    self.daily_error("合并状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "合并状态已变化，请刷新后再试",
+                        "Merge state changed. Refresh and try again.",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 self.write(target, move || {
                     let MergeAbortOutcome::Aborted { head_oid } = merge_ops::abort_merge(&status)?;
-                    Ok(Effect::Changed(format!(
-                        "已中止合并，恢复至 {}",
-                        short_oid(&head_oid)
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已中止合并，恢复至 {}", short_oid(&head_oid))
+                    } else {
+                        format!("Merge aborted, restored to {}", short_oid(&head_oid))
+                    }))
                 });
             }
             RepoOpAction::CreateTag {
@@ -914,17 +1004,21 @@ impl Workspace {
             } => {
                 self.write(target.clone(), move || {
                     let tag = history_ops::create_tag(&target, &oid, &name, message.as_deref())?;
-                    Ok(Effect::Changed(format!(
-                        "已在 {} 创建标签 {}",
-                        short_oid(&tag.oid),
-                        tag.name
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已在 {} 创建标签 {}", short_oid(&tag.oid), tag.name)
+                    } else {
+                        format!("Created tag {1} at {0}", short_oid(&tag.oid), tag.name)
+                    }))
                 });
             }
             RepoOpAction::DeleteTag { target, name } => {
                 self.write(target.clone(), move || {
                     history_ops::delete_tag(&target, &name)?;
-                    Ok(Effect::Changed(format!("已删除本地标签 {name}")))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已删除本地标签 {name}")
+                    } else {
+                        format!("Deleted local tag {name}")
+                    }))
                 });
             }
             RepoOpAction::PushTag {
@@ -934,7 +1028,11 @@ impl Workspace {
             } => {
                 self.write(target.clone(), move || {
                     history_ops::push_tag(&target, &remote, &name)?;
-                    Ok(Effect::Changed(format!("已推送标签 {name} 到 {remote}")))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已推送标签 {name} 到 {remote}")
+                    } else {
+                        format!("Pushed tag {name} to {remote}")
+                    }))
                 });
             }
             RepoOpAction::CreateBranchAt {
@@ -946,14 +1044,15 @@ impl Workspace {
                 self.write(target.clone(), move || {
                     branch_ops::create_branch_at_commit(&target, &name, &start_oid, checkout)?;
                     let verb = if checkout {
-                        "已创建并切换到"
+                        tr("已创建并切换到", "Created and switched to branch")
                     } else {
-                        "已创建分支"
+                        tr("已创建分支", "Created branch")
                     };
-                    Ok(Effect::Changed(format!(
-                        "{verb} {name}（基于 {}）",
-                        short_oid(&start_oid)
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("{verb} {name}（基于 {}）", short_oid(&start_oid))
+                    } else {
+                        format!("{verb} {name} (from {})", short_oid(&start_oid))
+                    }))
                 });
             }
             RepoOpAction::RenameBranch {
@@ -967,12 +1066,19 @@ impl Workspace {
                     .as_ref()
                     .is_none_or(|current| !Arc::ptr_eq(current, &snapshot))
                 {
-                    self.daily_error("分支列表已更新，请重新选择");
+                    self.daily_error(tr(
+                        "分支列表已更新，请重新选择",
+                        "The branch list was updated. Choose again.",
+                    ));
                     return;
                 }
                 self.write(snapshot.worktree().clone(), move || {
                     branch_ops::rename_branch(&snapshot, &reference, &new_name)?;
-                    Ok(Effect::Changed(format!("已将分支重命名为 {new_name}")))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已将分支重命名为 {new_name}")
+                    } else {
+                        format!("Renamed branch to {new_name}")
+                    }))
                 });
             }
             RepoOpAction::DeleteBranch {
@@ -986,7 +1092,10 @@ impl Workspace {
                     .as_ref()
                     .is_none_or(|current| !Arc::ptr_eq(current, &snapshot))
                 {
-                    self.daily_error("分支列表已更新，请重新选择");
+                    self.daily_error(tr(
+                        "分支列表已更新，请重新选择",
+                        "The branch list was updated. Choose again.",
+                    ));
                     return;
                 }
                 let display = reference
@@ -995,7 +1104,11 @@ impl Workspace {
                     .to_owned();
                 self.write(snapshot.worktree().clone(), move || {
                     branch_ops::delete_branch(&snapshot, &reference, force)?;
-                    Ok(Effect::Changed(format!("已删除分支 {display}")))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已删除分支 {display}")
+                    } else {
+                        format!("Deleted branch {display}")
+                    }))
                 });
             }
             RepoOpAction::CheckoutRemoteBranch {
@@ -1009,7 +1122,10 @@ impl Workspace {
                     .as_ref()
                     .is_none_or(|current| !Arc::ptr_eq(current, &snapshot))
                 {
-                    self.daily_error("分支列表已更新，请重新选择");
+                    self.daily_error(tr(
+                        "分支列表已更新，请重新选择",
+                        "The branch list was updated. Choose again.",
+                    ));
                     return;
                 }
                 let local_display = local_name.trim().to_owned();
@@ -1019,9 +1135,13 @@ impl Workspace {
                     .to_owned();
                 self.write(snapshot.worktree().clone(), move || {
                     branch_ops::checkout_remote_branch(&snapshot, &remote_ref, &local_display)?;
-                    Ok(Effect::Changed(format!(
-                        "已从 {remote_display} 检出并创建追踪分支 {local_display}"
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已从 {remote_display} 检出并创建追踪分支 {local_display}")
+                    } else {
+                        format!(
+                            "Checked out {remote_display} as new tracking branch {local_display}"
+                        )
+                    }))
                 });
             }
             RepoOpAction::DeleteRemoteBranch {
@@ -1032,7 +1152,11 @@ impl Workspace {
                 let display = format!("{remote}/{branch}");
                 self.write(target.clone(), move || {
                     branch_ops::delete_remote_branch(&target, &remote, &branch)?;
-                    Ok(Effect::Changed(format!("已删除远端分支 {display}")))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已删除远端分支 {display}")
+                    } else {
+                        format!("Deleted remote branch {display}")
+                    }))
                 });
             }
             RepoOpAction::CheckoutAndRebase {
@@ -1058,10 +1182,11 @@ impl Workspace {
                         &onto_ref,
                         autostash,
                     )? {
-                        RebaseOutcome::Completed { new_head_oid } => Ok(Effect::Changed(format!(
-                            "已检出 {branch_display} 并 Rebase 到 {onto_display}，当前 HEAD {}",
+                        RebaseOutcome::Completed { new_head_oid } => Ok(Effect::Changed(if is_zh() { format!("已检出 {branch_display} 并 Rebase 到 {onto_display}，当前 HEAD {}",
                             short_oid(&new_head_oid)
-                        ))),
+                        ) } else { format!("Checked out {branch_display} and rebased onto {onto_display}, HEAD is now {}",
+                            short_oid(&new_head_oid)
+                        ) })),
                         RebaseOutcome::Stopped { status, .. } => {
                             Ok(Effect::Conflicted(rebase_stopped_message(&status)))
                         }
@@ -1094,7 +1219,10 @@ impl Workspace {
             }
             RepoOpAction::ResolveConflict { conflict, strategy } => {
                 if self.current_target().as_ref() != Some(conflict.worktree()) {
-                    self.daily_error("工作树已变更，请重新打开冲突文件");
+                    self.daily_error(tr(
+                        "工作树已变更，请重新打开冲突文件",
+                        "The worktree changed. Reopen the conflicted file.",
+                    ));
                     return;
                 }
                 let target = conflict.worktree().clone();
@@ -1104,7 +1232,11 @@ impl Workspace {
                 self.repo_ops.conflict_loading = false;
                 self.write(target, move || {
                     conflict_ops::resolve_conflict(&conflict, &strategy)?;
-                    Ok(Effect::IndexChanged(format!("已解决冲突并暂存：{label}")))
+                    Ok(Effect::IndexChanged(if is_zh() {
+                        format!("已解决冲突并暂存：{label}")
+                    } else {
+                        format!("Resolved conflict and staged: {label}")
+                    }))
                 });
             }
             RepoOpAction::RollbackFile {
@@ -1116,7 +1248,11 @@ impl Workspace {
                 let label = file.path.display().to_string();
                 self.write(target.clone(), move || {
                     conflict_ops::rollback_file(&target, &head, side, &file)?;
-                    Ok(Effect::IndexChanged(format!("已回滚文件改动：{label}")))
+                    Ok(Effect::IndexChanged(if is_zh() {
+                        format!("已回滚文件改动：{label}")
+                    } else {
+                        format!("Discarded file changes: {label}")
+                    }))
                 });
             }
             RepoOpAction::RollbackFiles {
@@ -1126,7 +1262,11 @@ impl Workspace {
             } => {
                 self.write(target.clone(), move || {
                     let count = conflict_ops::rollback_files(&target, &head, &files)?;
-                    Ok(Effect::IndexChanged(format!("已回滚 {count} 个文件的改动")))
+                    Ok(Effect::IndexChanged(if is_zh() {
+                        format!("已回滚 {count} 个文件的改动")
+                    } else {
+                        format!("Discarded changes in {count} files")
+                    }))
                 });
             }
             RepoOpAction::LoadHeadMessage { target } => {
@@ -1176,11 +1316,17 @@ impl Workspace {
                     .filter(|_| self.repo_ops.preview_id == preview_id)
                     .cloned()
                 else {
-                    self.daily_error("Rebase 预览已过期，请重新选择目标分支");
+                    self.daily_error(tr(
+                        "Rebase 预览已过期，请重新选择目标分支",
+                        "Rebase preview is out of date. Choose the target branch again.",
+                    ));
                     return;
                 };
                 if self.current_target().as_ref() != Some(preview.worktree()) {
-                    self.daily_error("工作树已变更，请重新核对 Rebase 目标");
+                    self.daily_error(tr(
+                        "工作树已变更，请重新核对 Rebase 目标",
+                        "The worktree changed. Check the rebase target again.",
+                    ));
                     return;
                 }
                 let target = preview.worktree().clone();
@@ -1188,10 +1334,19 @@ impl Workspace {
                 self.write(target, move || {
                     let onto = preview.onto_display().to_owned();
                     match rebase_ops::execute_rebase(&preview, autostash)? {
-                        RebaseOutcome::Completed { new_head_oid } => Ok(Effect::Changed(format!(
-                            "已 Rebase 到 {onto}，当前 HEAD {}",
-                            short_oid(&new_head_oid)
-                        ))),
+                        RebaseOutcome::Completed { new_head_oid } => {
+                            Ok(Effect::Changed(if is_zh() {
+                                format!(
+                                    "已 Rebase 到 {onto}，当前 HEAD {}",
+                                    short_oid(&new_head_oid)
+                                )
+                            } else {
+                                format!(
+                                    "Rebased onto {onto}, HEAD is now {}",
+                                    short_oid(&new_head_oid)
+                                )
+                            }))
+                        }
                         RebaseOutcome::Stopped { status, .. } => {
                             Ok(Effect::Conflicted(rebase_stopped_message(&status)))
                         }
@@ -1223,21 +1378,33 @@ impl Workspace {
                     .filter(|_| self.repo_ops.preview_id == preview_id)
                     .cloned()
                 else {
-                    self.daily_error("交互式 Rebase 预览已过期，请重新选择起始提交");
+                    self.daily_error(tr("交互式 Rebase 预览已过期，请重新选择起始提交", "Interactive rebase preview is out of date. Choose the starting commit again."));
                     return;
                 };
                 if self.current_target().as_ref() != Some(preview.worktree()) {
-                    self.daily_error("工作树已变更，请重新核对 Rebase 目标");
+                    self.daily_error(tr(
+                        "工作树已变更，请重新核对 Rebase 目标",
+                        "The worktree changed. Check the rebase target again.",
+                    ));
                     return;
                 }
                 let target = preview.worktree().clone();
                 self.cancel_repo_op_preview();
                 self.write(target, move || {
                     match rebase_ops::execute_interactive(&preview, &items, autostash)? {
-                        RebaseOutcome::Completed { new_head_oid } => Ok(Effect::Changed(format!(
-                            "交互式 Rebase 完成，当前 HEAD {}",
-                            short_oid(&new_head_oid)
-                        ))),
+                        RebaseOutcome::Completed { new_head_oid } => {
+                            Ok(Effect::Changed(if is_zh() {
+                                format!(
+                                    "交互式 Rebase 完成，当前 HEAD {}",
+                                    short_oid(&new_head_oid)
+                                )
+                            } else {
+                                format!(
+                                    "Interactive rebase finished, HEAD is now {}",
+                                    short_oid(&new_head_oid)
+                                )
+                            }))
+                        }
                         RebaseOutcome::Stopped { status, .. } => {
                             Ok(Effect::Conflicted(rebase_stopped_message(&status)))
                         }
@@ -1249,30 +1416,41 @@ impl Workspace {
             }
             RepoOpAction::MarkRebaseResolved { status, path } => {
                 if self.repo_ops.loading || !self.current_rebase_status(&status) {
-                    self.daily_error("Rebase 状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "Rebase 状态已变化，请刷新后再试",
+                        "Rebase state changed. Refresh and try again.",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 let label = path.display().to_string();
                 self.write(target, move || {
                     rebase_ops::mark_resolved(&status, &path)?;
-                    Ok(Effect::IndexChanged(format!(
-                        "已标记冲突文件已解决：{label}"
-                    )))
+                    Ok(Effect::IndexChanged(if is_zh() {
+                        format!("已标记冲突文件已解决：{label}")
+                    } else {
+                        format!("Marked conflicted files as resolved: {label}")
+                    }))
                 });
             }
             RepoOpAction::ContinueRebase { status } => {
                 if self.repo_ops.loading || !self.current_rebase_status(&status) {
-                    self.daily_error("Rebase 状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "Rebase 状态已变化，请刷新后再试",
+                        "Rebase state changed. Refresh and try again.",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 self.write(target, move || {
                     match rebase_ops::continue_rebase(&status)? {
-                        RebaseOutcome::Completed { new_head_oid } => Ok(Effect::Changed(format!(
-                            "Rebase 已全部完成，当前 HEAD {}",
-                            short_oid(&new_head_oid)
-                        ))),
+                        RebaseOutcome::Completed { new_head_oid } => {
+                            Ok(Effect::Changed(if is_zh() {
+                                format!("Rebase 已全部完成，当前 HEAD {}", short_oid(&new_head_oid))
+                            } else {
+                                format!("Rebase finished, HEAD is now {}", short_oid(&new_head_oid))
+                            }))
+                        }
                         RebaseOutcome::Stopped { status: next, .. } => {
                             Ok(Effect::Conflicted(rebase_stopped_message(&next)))
                         }
@@ -1284,15 +1462,25 @@ impl Workspace {
             }
             RepoOpAction::SkipRebase { status } => {
                 if self.repo_ops.loading || !self.current_rebase_status(&status) {
-                    self.daily_error("Rebase 状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "Rebase 状态已变化，请刷新后再试",
+                        "Rebase state changed. Refresh and try again.",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 self.write(target, move || match rebase_ops::skip_rebase(&status)? {
-                    RebaseOutcome::Completed { new_head_oid } => Ok(Effect::Changed(format!(
-                        "已跳过提交并完成 Rebase，当前 HEAD {}",
-                        short_oid(&new_head_oid)
-                    ))),
+                    RebaseOutcome::Completed { new_head_oid } => Ok(Effect::Changed(if is_zh() {
+                        format!(
+                            "已跳过提交并完成 Rebase，当前 HEAD {}",
+                            short_oid(&new_head_oid)
+                        )
+                    } else {
+                        format!(
+                            "Skipped commit and finished rebase, HEAD is now {}",
+                            short_oid(&new_head_oid)
+                        )
+                    })),
                     RebaseOutcome::Stopped { status: next, .. } => {
                         Ok(Effect::Conflicted(rebase_stopped_message(&next)))
                     }
@@ -1303,17 +1491,21 @@ impl Workspace {
             }
             RepoOpAction::AbortRebase { status } => {
                 if self.repo_ops.loading || !self.current_rebase_status(&status) {
-                    self.daily_error("Rebase 状态已变化，请刷新后再试");
+                    self.daily_error(tr(
+                        "Rebase 状态已变化，请刷新后再试",
+                        "Rebase state changed. Refresh and try again.",
+                    ));
                     return;
                 }
                 let target = status.worktree().clone();
                 self.write(target, move || {
                     let RebaseAbortOutcome::Aborted { head_oid } =
                         rebase_ops::abort_rebase(&status)?;
-                    Ok(Effect::Changed(format!(
-                        "已中止 Rebase，恢复至 {}",
-                        short_oid(&head_oid)
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已中止 Rebase，恢复至 {}", short_oid(&head_oid))
+                    } else {
+                        format!("Rebase aborted, restored to {}", short_oid(&head_oid))
+                    }))
                 });
             }
             RepoOpAction::CloneRepository {
@@ -1330,7 +1522,11 @@ impl Workspace {
                     let result =
                         repo_admin::clone_repository(&url, &destination, branch.as_deref()).map(
                             |root| {
-                                let msg = format!("已克隆仓库到 {}", root.display());
+                                let msg = if is_zh() {
+                                    format!("已克隆仓库到 {}", root.display())
+                                } else {
+                                    format!("Cloned repository to {}", root.display())
+                                };
                                 (root, msg)
                             },
                         );
@@ -1356,7 +1552,11 @@ impl Workspace {
                 self.runtime.write.run(move || {
                     let result = repo_admin::init_repository(&directory, initial_branch.as_deref())
                         .map(|root| {
-                            let msg = format!("已初始化仓库 {}", root.display());
+                            let msg = if is_zh() {
+                                format!("已初始化仓库 {}", root.display())
+                            } else {
+                                format!("Initialized repository {}", root.display())
+                            };
                             (root, msg)
                         });
                     event(RepoOpEvent::AdminCreated {
@@ -1385,7 +1585,11 @@ impl Workspace {
                 let label = name.clone();
                 self.write(target.clone(), move || {
                     repo_admin::add_remote(&target, &name, &url)?;
-                    Ok(Effect::Changed(format!("已添加远端 {label}")))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已添加远端 {label}")
+                    } else {
+                        format!("Added remote {label}")
+                    }))
                 });
             }
             RepoOpAction::SetRemoteUrl {
@@ -1397,14 +1601,22 @@ impl Workspace {
                 let label = name.clone();
                 self.write(target.clone(), move || {
                     repo_admin::set_remote_url(&target, &name, &fetch_url, push_url.as_deref())?;
-                    Ok(Effect::Changed(format!("已更新远端 {label} 的地址")))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已更新远端 {label} 的地址")
+                    } else {
+                        format!("Updated URL of remote {label}")
+                    }))
                 });
             }
             RepoOpAction::RemoveRemote { target, name } => {
                 let label = name.clone();
                 self.write(target.clone(), move || {
                     repo_admin::remove_remote(&target, &name)?;
-                    Ok(Effect::Changed(format!("已删除远端 {label}")))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已删除远端 {label}")
+                    } else {
+                        format!("Deleted remote {label}")
+                    }))
                 });
             }
             RepoOpAction::LoadWorktrees { target } => {
@@ -1448,11 +1660,17 @@ impl Workspace {
                     .filter(|_| self.repo_ops.preview_id == preview_id)
                     .cloned()
                 else {
-                    self.daily_error("工作树同步预览已过期，请重新打开同步窗口");
+                    self.daily_error(tr(
+                        "工作树同步预览已过期，请重新打开同步窗口",
+                        "Worktree sync preview is out of date. Reopen the sync window.",
+                    ));
                     return;
                 };
                 if self.current_target().as_ref() != Some(&preview.worktree) {
-                    self.daily_error("工作树已变更，请重新核对同步目标");
+                    self.daily_error(tr(
+                        "工作树已变更，请重新核对同步目标",
+                        "The worktree changed. Check the sync target again.",
+                    ));
                     return;
                 }
                 let target = preview.worktree.clone();
@@ -1461,23 +1679,25 @@ impl Workspace {
                     let base = preview.base.display.clone();
                     let branch = preview.target_branch_display.clone();
                     match repo_admin::execute_worktree_sync(&preview, strategy, autostash)? {
-                        WorktreeSyncOutcome::AlreadyUpToDate => Ok(Effect::Changed(format!(
-                            "{branch} 已与 {base} 保持一致，无需更新"
-                        ))),
+                        WorktreeSyncOutcome::AlreadyUpToDate => Ok(Effect::Changed(if is_zh() { format!("{branch} 已与 {base} 保持一致，无需更新"
+                        ) } else { format!("{branch} is already up to date with {base}"
+                        ) })),
                         WorktreeSyncOutcome::FastForwarded { new_head_oid } => Ok(Effect::Changed(
-                            format!("已快进拉平至 {base}（{}）", short_oid(&new_head_oid)),
+                            if is_zh() { format!("已快进拉平至 {base}（{}）", short_oid(&new_head_oid)) } else { format!("Fast-forwarded to {base} ({})", short_oid(&new_head_oid)) },
                         )),
                         WorktreeSyncOutcome::Rebased { new_head_oid } => Ok(Effect::Changed(
-                            format!(
-                                "已将 {branch} Rebase 到 {base}（{}）",
+                            if is_zh() { format!("已将 {branch} Rebase 到 {base}（{}）",
                                 short_oid(&new_head_oid)
-                            ),
+                            ) } else { format!("Rebased {branch} onto {base} ({})",
+                                short_oid(&new_head_oid)
+                            ) },
                         )),
                         WorktreeSyncOutcome::Merged { new_head_oid } => Ok(Effect::Changed(
-                            format!(
-                                "已将 {base} 合并到 {branch}（{}）",
+                            if is_zh() { format!("已将 {base} 合并到 {branch}（{}）",
                                 short_oid(&new_head_oid)
-                            ),
+                            ) } else { format!("Merged {base} into {branch} ({})",
+                                short_oid(&new_head_oid)
+                            ) },
                         )),
                         WorktreeSyncOutcome::MergeConflict { status, .. } => {
                             let names: Vec<_> = status
@@ -1485,11 +1705,13 @@ impl Workspace {
                                 .iter()
                                 .map(|p| p.display().to_string())
                                 .collect();
-                            Ok(Effect::Conflicted(format!(
-                                "合并 {base} 遇到冲突（{} 个文件：{}），请在 Commit 面板解决冲突或中止",
+                            Ok(Effect::Conflicted(if is_zh() { format!("合并 {base} 遇到冲突（{} 个文件：{}），请在 Commit 面板解决冲突或中止",
                                 names.len(),
                                 names.join("、")
-                            )))
+                            ) } else { format!("Merging {base} hit conflicts ({} files: {}). Resolve them in the Commit panel or abort.",
+                                names.len(),
+                                names.join(", ")
+                            ) }))
                         }
                         WorktreeSyncOutcome::RebaseConflict { status, .. } => {
                             Ok(Effect::Conflicted(rebase_stopped_message(&status)))
@@ -1520,7 +1742,11 @@ impl Workspace {
                         &commit_or_branch,
                     )
                     .map(|root| {
-                        let msg = format!("已创建关联工作树 {}", root.display());
+                        let msg = if is_zh() {
+                            format!("已创建关联工作树 {}", root.display())
+                        } else {
+                            format!("Created linked worktree {}", root.display())
+                        };
                         (root, msg)
                     });
                     event(RepoOpEvent::AdminCreated {
@@ -1540,13 +1766,21 @@ impl Workspace {
             } => {
                 self.write(target.clone(), move || {
                     repo_admin::lock_worktree(&target, &path, reason.as_deref())?;
-                    Ok(Effect::Changed(format!("已锁定工作树 {}", path.display())))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已锁定工作树 {}", path.display())
+                    } else {
+                        format!("Locked worktree {}", path.display())
+                    }))
                 });
             }
             RepoOpAction::UnlockLinkedWorktree { target, path } => {
                 self.write(target.clone(), move || {
                     repo_admin::unlock_worktree(&target, &path)?;
-                    Ok(Effect::Changed(format!("已解锁工作树 {}", path.display())))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已解锁工作树 {}", path.display())
+                    } else {
+                        format!("Unlocked worktree {}", path.display())
+                    }))
                 });
             }
             RepoOpAction::RemoveLinkedWorktree {
@@ -1570,11 +1804,11 @@ impl Workspace {
                             .as_ref()
                             .map(|(n, _)| n.as_str())
                             .unwrap_or("");
-                        format!("已移除关联工作树 {dir_label} 并删除分支 {branch_name}")
+                        if is_zh() { format!("已移除关联工作树 {dir_label} 并删除分支 {branch_name}") } else { format!("Removed linked worktree {dir_label} and deleted branch {branch_name}") }
                     } else if let Some(warn) = outcome.branch_warning {
-                        format!("已移除关联工作树 {dir_label}（{warn}）")
+                        if is_zh() { format!("已移除关联工作树 {dir_label}（{warn}）") } else { format!("Removed linked worktree {dir_label} ({warn})") }
                     } else {
-                        format!("已移除关联工作树 {}", path.display())
+                        if is_zh() { format!("已移除关联工作树 {}", path.display()) } else { format!("Removed linked worktree {}", path.display()) }
                     };
                     Ok(Effect::Changed(msg))
                 });
@@ -1582,7 +1816,13 @@ impl Workspace {
             RepoOpAction::PruneLinkedWorktrees { target } => {
                 self.write(target.clone(), move || {
                     repo_admin::prune_worktrees(&target)?;
-                    Ok(Effect::Changed("已清理失效的关联工作树记录".into()))
+                    Ok(Effect::Changed(
+                        tr(
+                            "已清理失效的关联工作树记录",
+                            "Cleaned up stale linked worktree records",
+                        )
+                        .into(),
+                    ))
                 });
             }
             RepoOpAction::LoadFileInspect {
@@ -1749,7 +1989,10 @@ impl Workspace {
                     .as_ref()
                     .is_none_or(|current| !Arc::ptr_eq(current, &snapshot))
                 {
-                    self.daily_error("分支列表已更新，请重新选择");
+                    self.daily_error(tr(
+                        "分支列表已更新，请重新选择",
+                        "The branch list was updated. Choose again.",
+                    ));
                     return;
                 }
                 let branch_name = reference
@@ -1759,8 +2002,20 @@ impl Workspace {
                 self.write(snapshot.worktree().clone(), move || {
                     branch_ops::set_branch_upstream(&snapshot, &reference, upstream.as_deref())?;
                     let msg = match upstream.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        Some(up) => format!("已将分支 {branch_name} 的上游设为 {up}"),
-                        None => format!("已解除分支 {branch_name} 的上游跟踪"),
+                        Some(up) => {
+                            if is_zh() {
+                                format!("已将分支 {branch_name} 的上游设为 {up}")
+                            } else {
+                                format!("Set upstream of branch {branch_name} to {up}")
+                            }
+                        }
+                        None => {
+                            if is_zh() {
+                                format!("已解除分支 {branch_name} 的上游跟踪")
+                            } else {
+                                format!("Unset upstream of branch {branch_name}")
+                            }
+                        }
                     };
                     Ok(Effect::Changed(msg))
                 });
@@ -1815,9 +2070,11 @@ impl Workspace {
                         .extracted_commit_oid
                         .get(..8)
                         .unwrap_or(&outcome.extracted_commit_oid);
-                    Ok(Effect::Changed(format!(
-                        "已将选定更改提取为独立提交 {short}"
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!("已将选定更改提取为独立提交 {short}")
+                    } else {
+                        format!("Extracted selected changes into a new commit {short}")
+                    }))
                 });
             }
             RepoOpAction::DropSelectedChanges {
@@ -1832,20 +2089,20 @@ impl Workspace {
                     match history_ops::drop_selected_changes(&target, &commit_oid, &files)? {
                         DropChangesOutcome::Dropped { new_head_oid } => {
                             let short = new_head_oid.get(..8).unwrap_or(&new_head_oid);
-                            Ok(Effect::Changed(format!(
-                                "已从提交中丢弃选定更改（当前 HEAD {short}）"
-                            )))
+                            Ok(Effect::Changed(if is_zh() { format!("已从提交中丢弃选定更改（当前 HEAD {short}）"
+                            ) } else { format!("Dropped selected changes from the commit (HEAD is now {short})"
+                            ) }))
                         }
                         DropChangesOutcome::RebaseStopped { status, details } => {
                             let count = status.conflicts().len();
                             let msg = if count > 0 {
-                                format!(
-                                    "丢弃选定更改重放后续提交时产生 {count} 个冲突，请解决后继续或中止 Rebase"
-                                )
+                                if is_zh() { format!("丢弃选定更改重放后续提交时产生 {count} 个冲突，请解决后继续或中止 Rebase"
+                                ) } else { format!("Replaying later commits after dropping the selected changes caused {count} conflicts. Resolve them, then continue or abort the rebase."
+                                ) }
                             } else if !details.is_empty() {
-                                format!("丢弃选定更改重放暂停：{details}")
+                                if is_zh() { format!("丢弃选定更改重放暂停：{details}") } else { format!("Replay after dropping selected changes paused: {details}") }
                             } else {
-                                "丢弃选定更改重放已暂停，请解决冲突后继续或中止 Rebase".to_owned()
+                                tr("丢弃选定更改重放已暂停，请解决冲突后继续或中止 Rebase", "Replay after dropping selected changes is paused. Resolve the conflicts, then continue or abort the rebase.").to_owned()
                             };
                             Ok(Effect::Changed(msg))
                         }
@@ -1857,11 +2114,17 @@ impl Workspace {
 
     fn check_prepare_target(&mut self, target: &WorktreeTarget) -> bool {
         if self.current_target().as_ref() != Some(target) {
-            self.daily_error("操作目标已改变，请在当前工作树重新选择");
+            self.daily_error(tr(
+                "操作目标已改变，请在当前工作树重新选择",
+                "The target changed. Choose again in the current worktree.",
+            ));
             return false;
         }
         if self.writing(target.id) {
-            self.daily_error("此工作树的 Git 操作仍在进行");
+            self.daily_error(tr(
+                "此工作树的 Git 操作仍在进行",
+                "A Git operation is still running in this worktree",
+            ));
             return false;
         }
         true
@@ -2035,7 +2298,7 @@ impl Workspace {
                                 self.select_linked_worktree(None);
                                 self.message = Some(
                                     crate::i18n::tr(
-                                        "原关联工作树已移除或失效，已切换回主仓库",
+                                        tr("原关联工作树已移除或失效，已切换回主仓库", "The active linked worktree was removed or is unavailable. Switched back to the main repository."),
                                         "Active linked worktree was removed or unavailable; switched back to main repository",
                                     )
                                     .to_owned(),
@@ -2116,8 +2379,13 @@ impl Workspace {
                 self.repo_ops.compare_diff_loading = false;
                 if let Some(compare) = &mut self.repo_ops.compare {
                     compare.selected_file = Some(file);
-                    compare.diff =
-                        Some(result.unwrap_or_else(|e| format!("读取 Diff 失败（{e}）")));
+                    compare.diff = Some(result.unwrap_or_else(|e| {
+                        if is_zh() {
+                            format!("读取 Diff 失败（{e}）")
+                        } else {
+                            format!("Could not read the diff ({e})")
+                        }
+                    }));
                 }
             }
             _ => {}
@@ -2128,7 +2396,13 @@ impl Workspace {
 fn rebase_stopped_message(status: &RebaseStatus) -> String {
     let step = status
         .progress()
-        .map(|(cur, total)| format!("（步骤 {cur}/{total}）"))
+        .map(|(cur, total)| {
+            if is_zh() {
+                format!("（步骤 {cur}/{total}）")
+            } else {
+                format!(" (step {cur}/{total})")
+            }
+        })
         .unwrap_or_default();
     if !status.conflicts().is_empty() {
         let names: Vec<_> = status
@@ -2136,13 +2410,25 @@ fn rebase_stopped_message(status: &RebaseStatus) -> String {
             .iter()
             .map(|p| p.display().to_string())
             .collect();
-        format!(
-            "Rebase{step}遇到冲突（{} 个文件：{}），请解决后继续、跳过或中止",
-            names.len(),
-            names.join("、")
-        )
+        if is_zh() {
+            format!(
+                "Rebase{step}遇到冲突（{} 个文件：{}），请解决后继续、跳过或中止",
+                names.len(),
+                names.join("、")
+            )
+        } else {
+            format!(
+                "Rebase{step} hit conflicts ({} files: {}). Resolve them, then continue, skip or abort.",
+                names.len(),
+                names.join(", ")
+            )
+        }
     } else {
-        format!("Rebase{step}已暂停，可继续、跳过或中止")
+        if is_zh() {
+            format!("Rebase{step}已暂停，可继续、跳过或中止")
+        } else {
+            format!("Rebase{step} is paused. You can continue, skip or abort.")
+        }
     }
 }
 
@@ -2150,11 +2436,21 @@ fn autostash_conflict_message(new_head_oid: &str) -> String {
     let suffix = if new_head_oid.is_empty() {
         String::new()
     } else {
-        format!("（HEAD {}）", short_oid(new_head_oid))
+        if is_zh() {
+            format!("（HEAD {}）", short_oid(new_head_oid))
+        } else {
+            format!(" (HEAD {})", short_oid(new_head_oid))
+        }
     };
-    format!(
-        "变基已完成{suffix}，但恢复自动暂存（autostash）的本地改动时发生冲突，请在 Commit 面板解决冲突"
-    )
+    if is_zh() {
+        format!(
+            "变基已完成{suffix}，但恢复自动暂存（autostash）的本地改动时发生冲突，请在 Commit 面板解决冲突"
+        )
+    } else {
+        format!(
+            "Rebase finished{suffix}, but restoring your autostashed local changes caused conflicts. Resolve them in the Commit panel."
+        )
+    }
 }
 
 fn short_oid(oid: &str) -> &str {

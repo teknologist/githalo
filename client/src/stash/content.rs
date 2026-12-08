@@ -4,6 +4,7 @@ use super::StashEntry;
 use crate::{
     git::{checked, is_oid, object_id, read_command},
     history::{self, ChangedFile},
+    i18n::tr,
     worktree::WorktreeTarget,
 };
 
@@ -70,10 +71,18 @@ impl StashParents {
             parents.next(),
             parents.next(),
         ) else {
-            return Err("Stash 提交缺少有效的父提交结构".into());
+            return Err(tr(
+                "Stash 提交缺少有效的父提交结构",
+                "The stash commit has no valid parent structure",
+            )
+            .into());
         };
         if base != entry.base_oid {
-            return Err("Stash 的基准提交与所选记录不一致".into());
+            return Err(tr(
+                "Stash 的基准提交与所选记录不一致",
+                "The stash base commit does not match the selected entry",
+            )
+            .into());
         }
         Ok(Self {
             base,
@@ -88,12 +97,16 @@ impl StashParents {
             StashPart::Staged => (Some(self.base.as_str()), self.index.as_str()),
             StashPart::Unstaged => (Some(self.index.as_str()), oid),
             StashPart::Untracked => {
-                let untracked = self
-                    .untracked
-                    .as_deref()
-                    .ok_or("此 Stash 未保存未跟踪文件")?;
+                let untracked = self.untracked.as_deref().ok_or(tr(
+                    "此 Stash 未保存未跟踪文件",
+                    "This stash has no untracked files",
+                ))?;
                 if !parent_oids(root, untracked)?.is_empty() {
-                    return Err("Stash 的未跟踪文件提交必须是根提交".into());
+                    return Err(tr(
+                        "Stash 的未跟踪文件提交必须是根提交",
+                        "The untracked-files commit of a stash must be a root commit",
+                    )
+                    .into());
                 }
                 (None, untracked)
             }
@@ -111,13 +124,13 @@ impl StashParents {
 
 fn parent_oids(root: &Path, oid: &str) -> Result<Vec<String>, String> {
     if !is_oid(oid.as_bytes()) {
-        return Err("Stash 提交 ID 无效".into());
+        return Err(tr("Stash 提交 ID 无效", "Invalid stash commit ID").into());
     }
     let raw = checked(
         read_command(root)
             .env("GIT_NO_REPLACE_OBJECTS", "1")
             .args(["cat-file", "commit", oid]),
-        "无法读取 Stash 提交",
+        tr("无法读取 Stash 提交", "Could not read the stash commit"),
     )?;
     raw.split(|&byte| byte == b'\n')
         .take_while(|line| !line.is_empty())

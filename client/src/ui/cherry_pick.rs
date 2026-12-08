@@ -1329,7 +1329,7 @@ impl DesktopView {
                                             .child(
                                                 command_button(
                                                     ("cp-resolve-conflict", index),
-                                                    "三方解冲突…",
+                                                    tr("三方解冲突…", "Resolve 3-way…"),
                                                     true,
                                                     writable,
                                                 )
@@ -1351,7 +1351,7 @@ impl DesktopView {
                                             .child(
                                                 command_button(
                                                     ("mark-resolved", index),
-                                                    "标记已解决",
+                                                    tr("标记已解决", "Mark resolved"),
                                                     false,
                                                     writable,
                                                 )
@@ -1377,9 +1377,11 @@ impl DesktopView {
                                             div()
                                                 .text_size(px(11.))
                                                 .text_color(rgb(theme().subtle))
-                                                .child(format!(
+                                                .child(if is_zh() { format!(
                                                     "另有 {extra} 个冲突文件，可在 Commit 页查看"
-                                                )),
+                                                ) } else { format!(
+                                                    "{extra} more conflicted files, see the Commit page"
+                                                ) }),
                                         )
                                     }),
                             )
@@ -1397,11 +1399,23 @@ impl DesktopView {
         let continue_status = status.clone();
         let abort_status = status.clone();
         let summary = if conflicts > 0 {
-            format!("Cherry-pick 冲突 · 剩 {conflicts} 个文件")
+            if is_zh() {
+                format!("Cherry-pick 冲突 · 剩 {conflicts} 个文件")
+            } else {
+                format!("Cherry-pick conflicts · {conflicts} files left")
+            }
         } else if status.is_empty_commit() {
-            "Cherry-pick 空提交 · 可中止".to_owned()
+            tr(
+                "Cherry-pick 空提交 · 可中止",
+                "Empty cherry-pick · you can abort",
+            )
+            .to_owned()
         } else {
-            "Cherry-pick 已就绪 · 可继续提交".to_owned()
+            tr(
+                "Cherry-pick 已就绪 · 可继续提交",
+                "Cherry-pick ready · you can continue",
+            )
+            .to_owned()
         };
         let (border, fg) = if conflicts > 0 {
             (theme().danger_border, theme().error)
@@ -1448,7 +1462,7 @@ impl DesktopView {
                             row.child(
                                 command_button(
                                     "sidebar-continue-cherry-pick",
-                                    "继续",
+                                    tr("继续", "Continue"),
                                     conflicts == 0,
                                     can_continue,
                                 )
@@ -1467,18 +1481,18 @@ impl DesktopView {
                             )
                         })
                         .child(
-                            danger_button("sidebar-abort-cherry-pick", "中止…", writable)
-                                .h(px(24.))
-                                .text_size(px(11.5))
-                                .when(writable, |btn| {
-                                    btn.on_click(cx.listener(move |view, _, window, cx| {
-                                        view.open_abort_cherry_pick(
-                                            abort_status.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                }),
+                            danger_button(
+                                "sidebar-abort-cherry-pick",
+                                tr("中止…", "Abort…"),
+                                writable,
+                            )
+                            .h(px(24.))
+                            .text_size(px(11.5))
+                            .when(writable, |btn| {
+                                btn.on_click(cx.listener(move |view, _, window, cx| {
+                                    view.open_abort_cherry_pick(abort_status.clone(), window, cx);
+                                }))
+                            }),
                         ),
                 ),
         )
@@ -1504,13 +1518,28 @@ impl DesktopView {
             Some(preview) => self.cherry_pick_preview_body(preview, form, viewport_height, cx),
             None => {
                 let (message, color) = if !current {
-                    ("选中的仓库已变更，请重新选择提交", theme().error)
+                    (
+                        tr(
+                            "选中的仓库已变更，请重新选择提交",
+                            "The selected repository changed. Choose the commit again.",
+                        ),
+                        theme().error,
+                    )
                 } else if state.preparing {
-                    ("正在读取 Cherry-pick 预览…", theme().subtle)
+                    (
+                        tr("正在读取 Cherry-pick 预览…", "Loading cherry-pick preview…"),
+                        theme().subtle,
+                    )
                 } else if let Some(error) = &state.error {
                     (error.as_str(), theme().error)
                 } else {
-                    ("预览已更新，请重新选择提交", theme().subtle)
+                    (
+                        tr(
+                            "预览已更新，请重新选择提交",
+                            "Preview updated. Choose the commit again.",
+                        ),
+                        theme().subtle,
+                    )
                 };
                 div().text_color(rgb(color)).child(message.to_owned())
             }
@@ -1521,7 +1550,10 @@ impl DesktopView {
             .flex_col()
             .gap(px(10.))
             .min_h_0()
-            .child(dialog_heading("确认 Cherry-pick"))
+            .child(dialog_heading(tr(
+                "确认 Cherry-pick",
+                "Confirm cherry-pick",
+            )))
             .child(
                 div()
                     .id("cherry-pick-review-body")
@@ -1536,7 +1568,7 @@ impl DesktopView {
             )
             .child(self.review_buttons(
                 "confirm-cherry-pick",
-                "确认 Cherry-pick",
+                tr("确认 Cherry-pick", "Confirm cherry-pick"),
                 ready,
                 Self::confirm_cherry_pick,
                 cx,
@@ -1555,7 +1587,7 @@ impl DesktopView {
         let commit = preview.commit();
         let commit_short = short_oid(&commit.oid).to_owned();
         let subject = if commit.subject.is_empty() {
-            "（无提交说明）".to_owned()
+            tr("（无提交说明）", "(no commit message)").to_owned()
         } else {
             commit.subject.clone()
         };
@@ -1575,7 +1607,7 @@ impl DesktopView {
                             .flex_shrink_0()
                             .text_color(rgb(theme().muted))
                             .font_weight(FontWeight::MEDIUM)
-                            .child("写入分支"),
+                            .child(tr("写入分支", "Write to branch")),
                     )
                     .child(pill(
                         target_branch,
@@ -1631,7 +1663,7 @@ impl DesktopView {
                         .bg(rgb(theme().warn_bg))
                         .text_size(px(11.5))
                         .text_color(rgb(theme().warning))
-                        .child("提示：此提交已位于当前分支历史中，重复应用可能产生空提交或冲突。"),
+                        .child(tr("提示：此提交已位于当前分支历史中，重复应用可能产生空提交或冲突。", "Note: this commit is already in the current branch history. Applying it again may give an empty commit or conflicts.")),
                 )
             })
             .when(preview.is_merge_commit(), |box_div| {
@@ -1650,7 +1682,7 @@ impl DesktopView {
                             div()
                                 .text_size(px(11.5))
                                 .text_color(rgb(theme().muted))
-                                .child("合并提交 · 选择主线父提交（-m）："),
+                                .child(tr("合并提交 · 选择主线父提交（-m）：", "Merge commit · choose the mainline parent (-m):")),
                         )
                         .child(div().flex().flex_wrap().gap(px(6.)).children(
                             parents.into_iter().enumerate().map(|(index, parent_oid)| {
@@ -1658,7 +1690,7 @@ impl DesktopView {
                                 let active = form.mainline == num;
                                 command_button(
                                     ("cherry-pick-mainline", num),
-                                    format!("父提交 {num}（{}）", short_oid(&parent_oid)),
+                                    if is_zh() { format!("父提交 {num}（{}）", short_oid(&parent_oid)) } else { format!("Parent {num} ({})", short_oid(&parent_oid)) },
                                     active,
                                     true,
                                 )
@@ -1687,7 +1719,7 @@ impl DesktopView {
                         div()
                             .text_size(px(11.5))
                             .text_color(rgb(theme().muted))
-                            .child(format!("变更文件（{} 个）", preview.files().len())),
+                            .child(if is_zh() { format!("变更文件（{} 个）", preview.files().len()) } else { format!("Changed files ({})", preview.files().len()) }),
                     )
                     .child(
                         div()
@@ -1733,7 +1765,7 @@ impl DesktopView {
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(rgb(theme().subtle))
-                                        .child("此提交没有文件变更"),
+                                        .child(tr("此提交没有文件变更", "This commit has no file changes")),
                                 )
                             }),
                     ),
@@ -1742,7 +1774,7 @@ impl DesktopView {
                 div()
                     .id("cherry-pick-append-source")
                     .role(Role::CheckBox)
-                    .aria_label("在提交说明末尾附加来源记录")
+                    .aria_label(tr("在提交说明末尾附加来源记录", "Add a source note to the commit message"))
                     .aria_toggled(if form.append_source {
                         Toggled::True
                     } else {
@@ -1758,7 +1790,7 @@ impl DesktopView {
                     .hover(|row| row.bg(rgb(theme().hover)))
                     .focus_visible(|row| row.bg(rgb(theme().hover)))
                     .child(check_indicator(form.append_source))
-                    .child("在提交说明末尾附加来源记录（-x）")
+                    .child(tr("在提交说明末尾附加来源记录（-x）", "Add a source note to the commit message (-x)"))
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(Overlay::Dialog(Dialog::CherryPick(form))) = &mut view.overlay {
                             form.append_source = !form.append_source;
@@ -1780,14 +1812,14 @@ impl DesktopView {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(dialog_heading("中止 Cherry-pick"))
+            .child(dialog_heading(tr("中止 Cherry-pick", "Abort cherry-pick")))
             .child(review_detail(
                 tr("仓库", "Repository"),
                 githalo::platform::display_path(&status.worktree().root).display().to_string(),
             ))
-            .child(review_detail("当前分支", branch))
+            .child(review_detail(tr("当前分支", "Current branch"), branch))
             .child(review_detail(
-                "进行中提交",
+                tr("进行中提交", "Commit in progress"),
                 format!(
                     "{}  {}",
                     short_oid(status.cherry_pick_head()),
@@ -1797,7 +1829,7 @@ impl DesktopView {
             .child(
                 div()
                     .text_color(rgb(theme().muted))
-                    .child("中止将清除 CHERRY_PICK_HEAD，并把索引和受影响的工作区文件恢复到 Cherry-pick 开始前的状态。"),
+                    .child(tr("中止将清除 CHERRY_PICK_HEAD，并把索引和受影响的工作区文件恢复到 Cherry-pick 开始前的状态。", "Aborting removes CHERRY_PICK_HEAD and restores the index and affected files to how they were before the cherry-pick.")),
             )
             .child(
                 div()
@@ -1806,11 +1838,11 @@ impl DesktopView {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        text_button("cancel-abort-cherry-pick", "取消", false)
+                        text_button("cancel-abort-cherry-pick", tr("取消", "Cancel"), false)
                             .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx))),
                     )
                     .child(
-                        danger_button("confirm-abort-cherry-pick", "中止 Cherry-pick", enabled)
+                        danger_button("confirm-abort-cherry-pick", tr("中止 Cherry-pick", "Abort cherry-pick"), enabled)
                             .when(enabled, |btn| {
                                 btn.on_click(cx.listener(|view, _, window, cx| {
                                     view.confirm_abort_cherry_pick(window, cx);
@@ -1829,8 +1861,14 @@ fn short_branch_label(reference: Option<&std::ffi::OsStr>, oid: Option<&str>) ->
         })
         .unwrap_or_else(|| {
             oid.map_or_else(
-                || "分离 HEAD".into(),
-                |oid| format!("分离 HEAD ({})", short_oid(oid)),
+                || tr("分离 HEAD", "Detached HEAD").into(),
+                |oid| {
+                    if is_zh() {
+                        format!("分离 HEAD ({})", short_oid(oid))
+                    } else {
+                        format!("Detached HEAD ({})", short_oid(oid))
+                    }
+                },
             )
         })
 }

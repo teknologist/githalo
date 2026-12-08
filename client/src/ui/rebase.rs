@@ -220,7 +220,13 @@ impl DesktopView {
         let resolve_status = status.clone();
         let stopped_label = match status.stopped_oid() {
             Some(oid) => format!("{}  {}", short_oid(oid), status.stopped_subject()),
-            None => format!("基底 {}", short_oid(status.onto_oid())),
+            None => {
+                if is_zh() {
+                    format!("基底 {}", short_oid(status.onto_oid()))
+                } else {
+                    format!("Base {}", short_oid(status.onto_oid()))
+                }
+            }
         };
 
         Some(
@@ -424,13 +430,21 @@ impl DesktopView {
             (
                 theme().danger_border,
                 theme().error,
-                format!("Rebase 冲突{step} · 剩 {conflicts} 个文件"),
+                if is_zh() {
+                    format!("Rebase 冲突{step} · 剩 {conflicts} 个文件")
+                } else {
+                    format!("Rebase conflicts{step} · {conflicts} file(s) left")
+                },
             )
         } else {
             (
                 theme().success_border,
                 theme().success,
-                format!("Rebase 就绪{step} · 可继续"),
+                if is_zh() {
+                    format!("Rebase 就绪{step} · 可继续")
+                } else {
+                    format!("Rebase ready{step} · can continue")
+                },
             )
         };
         Some(
@@ -460,7 +474,7 @@ impl DesktopView {
                         .child(
                             command_button(
                                 "sidebar-continue-rebase",
-                                "继续",
+                                tr("继续", "Continue"),
                                 conflicts == 0,
                                 can_continue,
                             )
@@ -478,22 +492,27 @@ impl DesktopView {
                             }),
                         )
                         .child(
-                            command_button("sidebar-skip-rebase", "跳过", false, writable)
-                                .h(px(24.))
-                                .text_size(px(11.5))
-                                .when(writable, |btn| {
-                                    btn.on_click(cx.listener(move |view, _, _, cx| {
-                                        view.dispatch_repo_op(
-                                            RepoOpAction::SkipRebase {
-                                                status: skip_status.clone(),
-                                            },
-                                            cx,
-                                        );
-                                    }))
-                                }),
+                            command_button(
+                                "sidebar-skip-rebase",
+                                tr("跳过", "Skip"),
+                                false,
+                                writable,
+                            )
+                            .h(px(24.))
+                            .text_size(px(11.5))
+                            .when(writable, |btn| {
+                                btn.on_click(cx.listener(move |view, _, _, cx| {
+                                    view.dispatch_repo_op(
+                                        RepoOpAction::SkipRebase {
+                                            status: skip_status.clone(),
+                                        },
+                                        cx,
+                                    );
+                                }))
+                            }),
                         )
                         .child(
-                            danger_button("sidebar-abort-rebase", "中止…", writable)
+                            danger_button("sidebar-abort-rebase", tr("中止…", "Abort…"), writable)
                                 .h(px(24.))
                                 .text_size(px(11.5))
                                 .when(writable, |btn| {
@@ -550,7 +569,7 @@ impl DesktopView {
                                 theme().accent_border,
                                 theme().link,
                             ))
-                            .child(div().text_color(rgb(theme().subtle)).child("Rebase 到 →"))
+                            .child(div().text_color(rgb(theme().subtle)).child(tr("Rebase 到 →", "Rebase onto →")))
                             .child(pill(
                                 preview.onto_display().to_owned(),
                                 theme().success_bg,
@@ -559,7 +578,7 @@ impl DesktopView {
                             )),
                     )
                     .child(review_detail(
-                        "目标基底",
+                        tr("目标基底", "Target base"),
                         short_oid(preview.onto_oid()).to_owned(),
                     ))
                     .child(
@@ -571,7 +590,11 @@ impl DesktopView {
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(rgb(theme().muted))
-                                    .child(format!("待重放提交（{} 条）", preview.commits().len())),
+                                    .child(if is_zh() {
+                                        format!("待重放提交（{} 条）", preview.commits().len())
+                                    } else {
+                                        format!("Commits to replay ({})", preview.commits().len())
+                                    }),
                             )
                             .child(
                                 div()
@@ -605,7 +628,10 @@ impl DesktopView {
                                             div()
                                                 .text_size(px(11.5))
                                                 .text_color(rgb(theme().subtle))
-                                                .child("当前分支将直接快进到目标基底"),
+                                                .child(tr(
+                                                    "当前分支将直接快进到目标基底",
+                                                    "The current branch will fast-forward to the target base",
+                                                )),
                                         )
                                     }),
                             ),
@@ -614,7 +640,7 @@ impl DesktopView {
                         div()
                             .id("rebase-autostash")
                             .role(Role::CheckBox)
-                            .aria_label("自动暂存未提交改动")
+                            .aria_label(tr("自动暂存未提交改动", "Auto-stash uncommitted changes"))
                             .aria_toggled(if autostash {
                                 Toggled::True
                             } else {
@@ -629,7 +655,10 @@ impl DesktopView {
                             .py(px(3.))
                             .hover(|row| row.bg(rgb(theme().hover)))
                             .child(check_indicator(autostash))
-                            .child("自动暂存并在结束后恢复未提交改动（--autostash）")
+                            .child(tr(
+                                "自动暂存并在结束后恢复未提交改动（--autostash）",
+                                "Auto-stash and restore uncommitted changes afterwards (--autostash)",
+                            ))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 if let Some(Overlay::Dialog(Dialog::Rebase(form))) =
                                     &mut view.overlay
@@ -642,12 +671,12 @@ impl DesktopView {
             }
             None => div().text_color(rgb(theme().subtle)).child(
                 if state.preparing {
-                    "正在读取 Rebase 预览…"
+                    tr("正在读取 Rebase 预览…", "Loading rebase preview…")
                 } else {
-                    state
-                        .error
-                        .as_deref()
-                        .unwrap_or("预览已更新，请重新选择分支")
+                    state.error.as_deref().unwrap_or(tr(
+                        "预览已更新，请重新选择分支",
+                        "The preview was updated. Choose the branch again.",
+                    ))
                 }
                 .to_owned(),
             ),
@@ -658,7 +687,7 @@ impl DesktopView {
             .flex_col()
             .gap(px(10.))
             .min_h_0()
-            .child(dialog_heading("确认 Rebase 分支"))
+            .child(dialog_heading(tr("确认 Rebase 分支", "Confirm rebase")))
             .child(
                 div()
                     .id("rebase-review-body")
@@ -682,25 +711,30 @@ impl DesktopView {
                     .justify_end()
                     .items_center()
                     .gap(px(8.))
-                    .child(text_button("cancel-rebase", "取消", false).on_click(
-                        cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                    ))
                     .child(
-                        command_button("confirm-rebase", "开始 Rebase", true, ready).when(
-                            ready,
-                            |btn| {
-                                btn.on_click(cx.listener(move |view, _, window, cx| {
-                                    view.dispatch_repo_op(
-                                        RepoOpAction::ExecuteRebase {
-                                            preview_id,
-                                            autostash,
-                                        },
-                                        cx,
-                                    );
-                                    view.dismiss_overlay_after_submit(window, cx);
-                                }))
-                            },
+                        text_button("cancel-rebase", tr("取消", "Cancel"), false).on_click(
+                            cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
                         ),
+                    )
+                    .child(
+                        command_button(
+                            "confirm-rebase",
+                            tr("开始 Rebase", "Start rebase"),
+                            true,
+                            ready,
+                        )
+                        .when(ready, |btn| {
+                            btn.on_click(cx.listener(move |view, _, window, cx| {
+                                view.dispatch_repo_op(
+                                    RepoOpAction::ExecuteRebase {
+                                        preview_id,
+                                        autostash,
+                                    },
+                                    cx,
+                                );
+                                view.dismiss_overlay_after_submit(window, cx);
+                            }))
+                        }),
                     ),
             )
     }
@@ -730,7 +764,10 @@ impl DesktopView {
                     div()
                         .text_size(px(11.5))
                         .text_color(rgb(theme().muted))
-                        .child("按从旧到新顺序应用以下提交（可上/下调整顺序、切换 Pick / Reword / Squash / Fixup / Drop）："),
+                        .child(tr(
+                            "按从旧到新顺序应用以下提交（可上/下调整顺序、切换 Pick / Reword / Squash / Fixup / Drop）：",
+                            "Commits are applied oldest to newest. Move them up or down, or switch between Pick / Reword / Squash / Fixup / Drop:",
+                        )),
                 )
                 .child(
                     div()
@@ -856,7 +893,7 @@ impl DesktopView {
                                                                 r.message_input = Some(cx.new(
                                                                     |cx| {
                                                                         TextField::new(
-                                                                            "新提交说明",
+                                                                            tr("新提交说明", "New commit message"),
                                                                             initial,
                                                                             false,
                                                                             cx,
@@ -880,7 +917,7 @@ impl DesktopView {
                     div()
                         .id("interactive-rebase-autostash")
                         .role(Role::CheckBox)
-                        .aria_label("自动暂存未提交改动")
+                        .aria_label(tr("自动暂存未提交改动", "Auto-stash uncommitted changes"))
                         .aria_toggled(if autostash {
                             Toggled::True
                         } else {
@@ -895,7 +932,10 @@ impl DesktopView {
                         .py(px(3.))
                         .hover(|row| row.bg(rgb(theme().hover)))
                         .child(check_indicator(autostash))
-                        .child("自动暂存并在结束后恢复未提交改动（--autostash）")
+                        .child(tr(
+                                "自动暂存并在结束后恢复未提交改动（--autostash）",
+                                "Auto-stash and restore uncommitted changes afterwards (--autostash)",
+                            ))
                         .on_click(cx.listener(|view, _, _, cx| {
                             if let Some(Overlay::Dialog(Dialog::InteractiveRebase(form))) =
                                 &mut view.overlay
@@ -908,12 +948,12 @@ impl DesktopView {
         } else {
             div().text_color(rgb(theme().subtle)).child(
                 if state.preparing {
-                    "正在读取可改写的提交清单…"
+                    tr("正在读取可改写的提交清单…", "Loading commits to rewrite…")
                 } else {
-                    state
-                        .error
-                        .as_deref()
-                        .unwrap_or("无法读取交互式 Rebase 范围")
+                    state.error.as_deref().unwrap_or(tr(
+                        "无法读取交互式 Rebase 范围",
+                        "Could not read the interactive rebase range",
+                    ))
                 }
                 .to_owned(),
             )

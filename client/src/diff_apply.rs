@@ -10,8 +10,14 @@ use std::{
     path::{Component, Path},
 };
 
-/// Truncation sentinel prefix appended by `history.rs` and `staging/patch.rs` when a diff exceeds the preview limit.
-const TRUNCATED_MARKER_PREFIX: &str = "… 差异较大，仅预览前 ";
+use crate::i18n::{is_zh, tr};
+
+/// Truncation sentinel prefixes appended by `history.rs`, `shelf.rs` and `staging/patch.rs` when a diff
+/// exceeds the preview limit. One per locale, so detection works after the UI language is switched.
+const TRUNCATED_MARKER_PREFIXES: [&str; 2] = [
+    "… 差异较大，仅预览前 ",
+    "… Large diff, previewing only the first ",
+];
 
 /// Semantic kind of a contiguous changed block inside a unified diff.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,7 +59,11 @@ pub struct ApplyBlockOutcome {
 
 /// Quick check whether a raw unified diff text supports byte-safe single-block application.
 pub fn is_diff_applicable(raw_diff: &str) -> bool {
-    if raw_diff.trim().is_empty() || raw_diff.contains(TRUNCATED_MARKER_PREFIX) {
+    if raw_diff.trim().is_empty()
+        || TRUNCATED_MARKER_PREFIXES
+            .iter()
+            .any(|prefix| raw_diff.contains(prefix))
+    {
         return false;
     }
     let mut file_headers = 0usize;
@@ -275,28 +285,44 @@ pub fn apply_diff_block_to_bytes(
     append: bool,
 ) -> Result<Vec<u8>, String> {
     if !is_diff_applicable(raw_diff) {
-        return Err("当前差异过大、为二进制文件或不支持单块操作".into());
+        return Err(tr(
+            "当前差异过大、为二进制文件或不支持单块操作",
+            "The diff is too large, is a binary file, or does not support single-hunk operations",
+        )
+        .into());
     }
     if is_binary_bytes(right_bytes) {
-        return Err("目标文件为二进制文件，不支持按差异块写回".into());
+        return Err(tr(
+            "目标文件为二进制文件，不支持按差异块写回",
+            "The target file is binary and does not support writing back by hunk",
+        )
+        .into());
     }
     let blocks = parse_diff_blocks(raw_diff);
-    let block = blocks
-        .get(block_index)
-        .ok_or_else(|| "所选差异块已过期，请刷新后重试".to_owned())?;
+    let block = blocks.get(block_index).ok_or_else(|| {
+        tr(
+            "所选差异块已过期，请刷新后重试",
+            "The selected hunk is out of date. Refresh and try again",
+        )
+        .to_owned()
+    })?;
 
     let lines: Vec<&[u8]> = right_bytes.split_inclusive(|&b| b == b'\n').collect();
     let start = block.new_offset;
     let end = start
         .checked_add(block.new_lines.len())
-        .ok_or_else(|| "差异块行号溢出".to_owned())?;
+        .ok_or_else(|| tr("差异块行号溢出", "Hunk line number overflow").to_owned())?;
     if end > lines.len() {
-        return Err("目标文件已被修改，行号不再匹配，请先刷新差异".into());
+        return Err(tr("目标文件已被修改，行号不再匹配，请先刷新差异", "The target file was modified and the line numbers no longer match. Refresh the diff first").into());
     }
     for (idx, expected) in block.new_lines.iter().enumerate() {
         let actual = strip_line_ending(lines[start + idx]);
         if actual != strip_cr(expected.as_bytes()) {
-            return Err("目标文件内容已变化，请先刷新差异后再应用".into());
+            return Err(tr(
+                "目标文件内容已变化，请先刷新差异后再应用",
+                "The target file content changed. Refresh the diff before applying",
+            )
+            .into());
         }
     }
 
@@ -339,28 +365,44 @@ pub fn apply_diff_block_to_left_bytes(
     block_index: usize,
 ) -> Result<Vec<u8>, String> {
     if !is_diff_applicable(raw_diff) {
-        return Err("当前差异过大、为二进制文件或不支持单块操作".into());
+        return Err(tr(
+            "当前差异过大、为二进制文件或不支持单块操作",
+            "The diff is too large, is a binary file, or does not support single-hunk operations",
+        )
+        .into());
     }
     if is_binary_bytes(left_bytes) {
-        return Err("目标文件为二进制文件，不支持按差异块暂存".into());
+        return Err(tr(
+            "目标文件为二进制文件，不支持按差异块暂存",
+            "The target file is binary and does not support staging by hunk",
+        )
+        .into());
     }
     let blocks = parse_diff_blocks(raw_diff);
-    let block = blocks
-        .get(block_index)
-        .ok_or_else(|| "所选差异块已过期，请刷新后重试".to_owned())?;
+    let block = blocks.get(block_index).ok_or_else(|| {
+        tr(
+            "所选差异块已过期，请刷新后重试",
+            "The selected hunk is out of date. Refresh and try again",
+        )
+        .to_owned()
+    })?;
 
     let lines: Vec<&[u8]> = left_bytes.split_inclusive(|&b| b == b'\n').collect();
     let start = block.old_offset;
     let end = start
         .checked_add(block.old_lines.len())
-        .ok_or_else(|| "差异块行号溢出".to_owned())?;
+        .ok_or_else(|| tr("差异块行号溢出", "Hunk line number overflow").to_owned())?;
     if end > lines.len() {
-        return Err("暂存区文件已被修改，行号不再匹配，请先刷新差异".into());
+        return Err(tr("暂存区文件已被修改，行号不再匹配，请先刷新差异", "The staged file was modified and the line numbers no longer match. Refresh the diff first").into());
     }
     for (idx, expected) in block.old_lines.iter().enumerate() {
         let actual = strip_line_ending(lines[start + idx]);
         if actual != strip_cr(expected.as_bytes()) {
-            return Err("暂存区文件内容已变化，请先刷新差异后再操作".into());
+            return Err(tr(
+                "暂存区文件内容已变化，请先刷新差异后再操作",
+                "The staged file content changed. Refresh the diff before continuing",
+            )
+            .into());
         }
     }
 
@@ -407,10 +449,14 @@ pub fn apply_diff_block_to_local_file(
         Ok(bytes) => Some(bytes),
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => {
-            return Err(format!(
-                "无法读取本地文件 {}（{err}）",
-                relative_path.display()
-            ));
+            return Err(if is_zh() {
+                format!("无法读取本地文件 {}（{err}）", relative_path.display())
+            } else {
+                format!(
+                    "Could not read local file {} ({err})",
+                    relative_path.display()
+                )
+            });
         }
     };
 
@@ -420,11 +466,27 @@ pub fn apply_diff_block_to_local_file(
     if let Some(parent) = full_path.parent()
         && !parent.exists()
     {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("无法创建目标目录 {}（{err}）", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|err| {
+            if is_zh() {
+                format!("无法创建目标目录 {}（{err}）", parent.display())
+            } else {
+                format!(
+                    "Could not create the target directory {} ({err})",
+                    parent.display()
+                )
+            }
+        })?;
     }
-    fs::write(&full_path, &updated)
-        .map_err(|err| format!("无法写入本地文件 {}（{err}）", relative_path.display()))?;
+    fs::write(&full_path, &updated).map_err(|err| {
+        if is_zh() {
+            format!("无法写入本地文件 {}（{err}）", relative_path.display())
+        } else {
+            format!(
+                "Could not write local file {} ({err})",
+                relative_path.display()
+            )
+        }
+    })?;
 
     Ok(ApplyBlockOutcome {
         previous_bytes,
@@ -445,37 +507,70 @@ pub fn restore_local_file_bytes(
             if let Some(parent) = full_path.parent()
                 && !parent.exists()
             {
-                fs::create_dir_all(parent)
-                    .map_err(|err| format!("无法创建目标目录 {}（{err}）", parent.display()))?;
+                fs::create_dir_all(parent).map_err(|err| {
+                    if is_zh() {
+                        format!("无法创建目标目录 {}（{err}）", parent.display())
+                    } else {
+                        format!(
+                            "Could not create the target directory {} ({err})",
+                            parent.display()
+                        )
+                    }
+                })?;
             }
-            fs::write(&full_path, bytes)
-                .map_err(|err| format!("无法撤销恢复本地文件 {}（{err}）", relative_path.display()))
+            fs::write(&full_path, bytes).map_err(|err| {
+                if is_zh() {
+                    format!("无法撤销恢复本地文件 {}（{err}）", relative_path.display())
+                } else {
+                    format!(
+                        "Could not undo restoring local file {} ({err})",
+                        relative_path.display()
+                    )
+                }
+            })
         }
         None => match fs::remove_file(&full_path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(format!(
-                "无法删除新建的本地文件 {}（{err}）",
-                relative_path.display()
-            )),
+            Err(err) => Err(if is_zh() {
+                format!(
+                    "无法删除新建的本地文件 {}（{err}）",
+                    relative_path.display()
+                )
+            } else {
+                format!(
+                    "Could not delete the newly created local file {} ({err})",
+                    relative_path.display()
+                )
+            }),
         },
     }
 }
 
 fn validate_worktree_relative_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
-        return Err("文件路径不能为空".into());
+        return Err(tr("文件路径不能为空", "The file path cannot be empty").into());
     }
     let mut first = true;
     for component in path.components() {
         match component {
             Component::Normal(part) => {
                 if first && part == ".git" {
-                    return Err("不允许修改 .git 目录下的文件".into());
+                    return Err(tr(
+                        "不允许修改 .git 目录下的文件",
+                        "Modifying files inside the .git directory is not allowed",
+                    )
+                    .into());
                 }
                 first = false;
             }
-            _ => return Err("文件路径必须位于当前仓库工作树内".into()),
+            _ => {
+                return Err(tr(
+                    "文件路径必须位于当前仓库工作树内",
+                    "The file path must be inside the current repository worktree",
+                )
+                .into());
+            }
         }
     }
     Ok(())
@@ -502,17 +597,26 @@ fn resolve_safe_local_target(
     worktree_root: &Path,
     relative_path: &Path,
 ) -> Result<std::path::PathBuf, String> {
-    let root_real =
-        fs::canonicalize(worktree_root).map_err(|err| format!("无法解析工作树根目录（{err}）"))?;
+    let root_real = fs::canonicalize(worktree_root).map_err(|err| {
+        if is_zh() {
+            format!("无法解析工作树根目录（{err}）")
+        } else {
+            format!("Could not resolve the worktree root ({err})")
+        }
+    })?;
     let mut cur = root_real.clone();
     for component in relative_path.components() {
         let Component::Normal(part) = component else {
-            return Err("文件路径必须位于当前仓库工作树内".into());
+            return Err(tr(
+                "文件路径必须位于当前仓库工作树内",
+                "The file path must be inside the current repository worktree",
+            )
+            .into());
         };
         cur.push(part);
         if let Ok(meta) = fs::symlink_metadata(&cur) {
             if meta.file_type().is_symlink() {
-                return Err("不支持直接对符号链接或其下路径执行单块写回".into());
+                return Err(tr("不支持直接对符号链接或其下路径执行单块写回", "Writing back a single hunk directly to a symlink or a path under it is not supported").into());
             }
         } else {
             break;

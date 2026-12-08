@@ -1,10 +1,13 @@
 use super::{
     ChangeDiff, ChangeKind, ChangesHead, ChangesSnapshot, DiffSide, Entries, Entry, FileChange,
-    Repo, STALE_CHECKOUT, STALE_DIFF, STALE_INDEX, check_changed_paths, check_head, checked,
-    checked_input, command_error, copy_index_file, io_error, line, nul_records, object_id,
-    os_bytes, patch, path_bytes, run, single_entry,
+    Repo, check_changed_paths, check_head, checked, checked_input, command_error, copy_index_file,
+    io_error, line, nul_records, object_id, os_bytes, patch, path_bytes, run, single_entry,
+    stale_checkout, stale_diff, stale_index,
 };
-use crate::worktree::WorktreeTarget;
+use crate::{
+    i18n::{is_zh, tr},
+    worktree::WorktreeTarget,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -67,7 +70,7 @@ pub fn prepare_commit(
 ) -> Result<CommitPreview, String> {
     let repo = Repo::open(worktree)?;
     if worktree != &snapshot.worktree {
-        return Err(STALE_CHECKOUT.into());
+        return Err(stale_checkout().into());
     }
     repo.verify_identity(&snapshot.identity)?;
     repo.ensure_ordinary_commit()?;
@@ -76,7 +79,7 @@ pub fn prepare_commit(
     let (files, text) = repo.describe_commit(&snapshot.head, &plan.tree)?;
     repo.check_head(&snapshot.head)?;
     if repo.entries(None)? != plan.original {
-        return Err(STALE_INDEX.into());
+        return Err(stale_index().into());
     }
     Ok(CommitPreview {
         worktree: worktree.clone(),
@@ -130,14 +133,14 @@ pub fn amend_with_scope(
     options: CommitOptions,
 ) -> Result<String, String> {
     if message.trim().is_empty() || message.contains('\0') {
-        return Err("请输入有效的提交信息".into());
+        return Err(tr("请输入有效的提交信息", "Enter a valid commit message").into());
     }
     if snapshot.head.oid.as_deref() != Some(expected_head_oid) {
-        return Err(STALE_CHECKOUT.into());
+        return Err(stale_checkout().into());
     }
     let repo = Repo::open(worktree)?;
     if worktree != &snapshot.worktree {
-        return Err(STALE_CHECKOUT.into());
+        return Err(stale_checkout().into());
     }
     repo.verify_identity(&snapshot.identity)?;
     let mut lock = repo.lock_index()?;
@@ -155,7 +158,11 @@ pub fn amend_with_scope(
     if options.no_verify {
         command.arg("--no-verify");
     }
-    checked_input(&mut command, message.as_bytes(), "Amend 提交失败")?;
+    checked_input(
+        &mut command,
+        message.as_bytes(),
+        tr("Amend 提交失败", "Amend failed"),
+    )?;
 
     let updated_head = repo.head()?;
     let Some(oid) = updated_head
@@ -164,10 +171,14 @@ pub fn amend_with_scope(
         .filter(|_| updated_head.branch_ref == snapshot.head.branch_ref)
     else {
         let kept = scratch.keep();
-        return Err(format!(
-            "Amend 提交结果待核对，请刷新后检查 HEAD。已保留恢复数据 {}",
-            kept.display()
-        ));
+        let kept = kept.display();
+        return Err(if is_zh() {
+            format!("Amend 提交结果待核对，请刷新后检查 HEAD。已保留恢复数据 {kept}")
+        } else {
+            format!(
+                "The amend result needs checking. Refresh and check HEAD. Recovery data was kept at {kept}"
+            )
+        });
     };
 
     let publication = repo
@@ -176,10 +187,16 @@ pub fn amend_with_scope(
         .and_then(|()| lock.publish());
     if let Err(error) = publication {
         let _ = scratch.keep();
-        return Err(format!(
-            "Amend 提交 {oid} 已创建，实际暂存区更新失败。保留待恢复索引 {}（{error}）",
-            plan.remaining.display()
-        ));
+        let remaining = plan.remaining.display();
+        return Err(if is_zh() {
+            format!(
+                "Amend 提交 {oid} 已创建，实际暂存区更新失败。保留待恢复索引 {remaining}（{error}）"
+            )
+        } else {
+            format!(
+                "Amend commit {oid} was created, but updating the real index failed. The index to recover was kept at {remaining} ({error})"
+            )
+        });
     }
     Ok(oid)
 }
@@ -191,11 +208,11 @@ pub fn commit_with_options(
     options: CommitOptions,
 ) -> Result<String, String> {
     if message.trim().is_empty() || message.contains('\0') {
-        return Err("请输入有效的提交信息".into());
+        return Err(tr("请输入有效的提交信息", "Enter a valid commit message").into());
     }
     let repo = Repo::open(worktree)?;
     if worktree != &preview.worktree || worktree != &preview.snapshot.worktree {
-        return Err(STALE_CHECKOUT.into());
+        return Err(stale_checkout().into());
     }
     repo.verify_identity(&preview.snapshot.identity)?;
     check_head(&preview.snapshot.head, &preview.head)?;
@@ -207,7 +224,7 @@ pub fn commit_with_options(
         || plan.tree != preview.expected_tree
         || plan.remaining_entries != preview.expected_remaining
     {
-        return Err(STALE_INDEX.into());
+        return Err(stale_index().into());
     }
     // Finish all index I/O that can be done before creating the commit.
     lock.prepare(&plan.remaining)?;
@@ -222,20 +239,32 @@ pub fn commit_with_options(
     if options.no_verify {
         command.arg("--no-verify");
     }
-    let outcome = checked_input(&mut command, message.as_bytes(), "提交失败");
+    let outcome = checked_input(
+        &mut command,
+        message.as_bytes(),
+        tr("提交失败", "Commit failed"),
+    );
     let oid = match repo.committed_oid(&guard, &preview.head) {
         Ok(Some(oid)) => oid,
         Ok(None) if let Err(error) = outcome => return Err(error),
         result => {
             let detail = match result {
                 Err(reason) => reason,
-                _ => "Git 没有返回可验证的已提交引用".into(),
+                _ => tr(
+                    "Git 没有返回可验证的已提交引用",
+                    "Git did not return a verifiable committed ref",
+                )
+                .into(),
             };
             let kept = scratch.keep();
-            return Err(format!(
-                "提交结果待核对，请刷新后检查 HEAD。已保留恢复数据 {}（{detail}）",
-                kept.display()
-            ));
+            let kept = kept.display();
+            return Err(if is_zh() {
+                format!("提交结果待核对，请刷新后检查 HEAD。已保留恢复数据 {kept}（{detail}）")
+            } else {
+                format!(
+                    "The commit result needs checking. Refresh and check HEAD. Recovery data was kept at {kept} ({detail})"
+                )
+            });
         }
     };
 
@@ -249,14 +278,22 @@ pub fn commit_with_options(
         .and_then(|()| lock.publish());
     if let Err(error) = publication {
         let _ = scratch.keep();
-        return Err(format!(
-            "提交 {oid} 已创建，实际暂存区更新失败。保留待恢复索引 {}（{error}）",
-            plan.remaining.display()
-        ));
+        let remaining = plan.remaining.display();
+        return Err(if is_zh() {
+            format!("提交 {oid} 已创建，实际暂存区更新失败。保留待恢复索引 {remaining}（{error}）")
+        } else {
+            format!(
+                "Commit {oid} was created, but updating the real index failed. The index to recover was kept at {remaining} ({error})"
+            )
+        });
     }
     match outcome {
         Ok(_) => Ok(oid),
-        Err(error) => Err(format!("提交 {oid} 已创建，Git 在提交后报告错误。{error}")),
+        Err(error) => Err(if is_zh() {
+            format!("提交 {oid} 已创建，Git 在提交后报告错误。{error}")
+        } else {
+            format!("Commit {oid} was created, but Git reported an error afterwards. {error}")
+        }),
     }
 }
 
@@ -284,7 +321,13 @@ impl Repo<'_> {
             "sequencer",
         ] {
             match fs::symlink_metadata(self.identity.git_dir.join(marker)) {
-                Ok(_) => return Err("当前有进行中的 Git 操作，请先完成该操作再提交".into()),
+                Ok(_) => {
+                    return Err(tr(
+                        "当前有进行中的 Git 操作，请先完成该操作再提交",
+                        "A Git operation is in progress. Finish it before committing",
+                    )
+                    .into());
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(io_error(error)),
             }
@@ -322,14 +365,18 @@ impl Repo<'_> {
         let current = self.changes(Some(&baseline))?;
         check_head(&snapshot.head, &current.head)?;
         if current.staged_records != snapshot.staged_records {
-            return Err(STALE_INDEX.into());
+            return Err(stale_index().into());
         }
         if current
             .unstaged
             .iter()
             .any(|file| matches!(file.kind, ChangeKind::Conflicted(_)))
         {
-            return Err("暂存区仍有未解决的冲突".into());
+            return Err(tr(
+                "暂存区仍有未解决的冲突",
+                "The index still has unresolved conflicts",
+            )
+            .into());
         }
         let original = self.entries(Some(&baseline))?;
         let plan = match scope {
@@ -375,10 +422,14 @@ impl Repo<'_> {
         let staged_only_set: BTreeSet<&Path> =
             include_staged_only.iter().map(PathBuf::as_path).collect();
         if full_set.iter().any(|path| staged_only_set.contains(path)) {
-            return Err("同一文件不能同时全量提交与局部提交".into());
+            return Err(tr(
+                "同一文件不能同时全量提交与局部提交",
+                "A file cannot be committed both fully and partially",
+            )
+            .into());
         }
         if !allow_empty && full_set.is_empty() && staged_only_set.is_empty() {
-            return Err("请选择要提交的文件".into());
+            return Err(tr("请选择要提交的文件", "Select the files to commit").into());
         }
 
         let staged_map: BTreeMap<&Path, &FileChange> = current
@@ -394,26 +445,26 @@ impl Repo<'_> {
 
         for &path in &staged_only_set {
             let Some(file) = staged_map.get(path) else {
-                return Err(STALE_INDEX.into());
+                return Err(stale_index().into());
             };
             if matches!(file.kind, ChangeKind::Conflicted(_))
                 || unstaged_map
                     .get(path)
                     .is_some_and(|u| matches!(u.kind, ChangeKind::Conflicted(_)))
             {
-                return Err("请先解决文件冲突".into());
+                return Err(tr("请先解决文件冲突", "Resolve the file conflict first").into());
             }
         }
         for &path in &full_set {
             let staged_hit = staged_map.get(path);
             let unstaged_hit = unstaged_map.get(path);
             if staged_hit.is_none() && unstaged_hit.is_none() {
-                return Err(STALE_DIFF.into());
+                return Err(stale_diff().into());
             }
             if staged_hit.is_some_and(|f| matches!(f.kind, ChangeKind::Conflicted(_)))
                 || unstaged_hit.is_some_and(|f| matches!(f.kind, ChangeKind::Conflicted(_)))
             {
-                return Err("请先解决文件冲突".into());
+                return Err(tr("请先解决文件冲突", "Resolve the file conflict first").into());
             }
         }
 
@@ -485,7 +536,11 @@ impl Repo<'_> {
         selections: &[CommitSelection],
     ) -> Result<CommitPlan, String> {
         if selections.is_empty() {
-            return Err("请选择要提交的文件或变更块".into());
+            return Err(tr(
+                "请选择要提交的文件或变更块",
+                "Select the files or hunks to commit",
+            )
+            .into());
         }
         let commit_index = scratch.join("commit-index");
         self.read_tree(&commit_index, current.head.oid.as_deref())?;
@@ -494,12 +549,12 @@ impl Repo<'_> {
             let shown = selection.diff();
             for path in shown.file.operation_paths() {
                 if !seen.insert((shown.side, path)) {
-                    return Err("同一侧的文件重复选择，请合并变更块后重试".into());
+                    return Err(tr("同一侧的文件重复选择，请合并变更块后重试", "The same side of a file was selected more than once. Merge the hunks and try again").into());
                 }
             }
             self.confirm_diff(self.worktree, Some(baseline), current, shown)?;
             if matches!(shown.file.kind, ChangeKind::Conflicted(_)) {
-                return Err("请先解决文件冲突".into());
+                return Err(tr("请先解决文件冲突", "Resolve the file conflict first").into());
             }
         }
         let remaining = scratch.join("remaining-index");
@@ -540,7 +595,11 @@ impl Repo<'_> {
             let after = self.entries(Some(&remaining))?;
             check_changed_paths(&remaining_entries, &after, shown.file.operation_paths())?;
             if after == remaining_entries {
-                return Err("选中的工作区差异未产生索引变更".into());
+                return Err(tr(
+                    "选中的工作区差异未产生索引变更",
+                    "The selected worktree diff makes no index change",
+                )
+                .into());
             }
             self.apply_unstaged_selection(&commit_index, &shown.file, &remaining_entries, &after)?;
             remaining_entries = after;
@@ -580,10 +639,14 @@ impl Repo<'_> {
         }
 
         let overlap = || {
-            format!(
-                "文件 {} 的所选工作区差异无法与剩余暂存改动安全分开",
-                file.path.display()
-            )
+            let path = file.path.display();
+            if is_zh() {
+                format!("文件 {path} 的所选工作区差异无法与剩余暂存改动安全分开")
+            } else {
+                format!(
+                    "The selected worktree diff of file {path} cannot be safely separated from the remaining staged changes"
+                )
+            }
         };
         if paths.len() != 1 || !matches!(file.kind, ChangeKind::Modified) {
             return Err(overlap());
@@ -626,7 +689,10 @@ impl Repo<'_> {
         checked(
             self.command(Some(index))
                 .args(["read-tree", tree.unwrap_or("--empty")]),
-            "无法初始化提交索引",
+            tr(
+                "无法初始化提交索引",
+                "Could not initialize the commit index",
+            ),
         )?;
         Ok(())
     }
@@ -634,7 +700,7 @@ impl Repo<'_> {
     fn write_tree(&self, index: &Path) -> Result<String, String> {
         let output = checked(
             self.command(Some(index)).arg("write-tree"),
-            "无法读取提交树",
+            tr("无法读取提交树", "Could not read the commit tree"),
         )?;
         object_id(line(&output)?)
     }
@@ -643,7 +709,10 @@ impl Repo<'_> {
         let output = checked_input(
             self.command(None).args(["hash-object", "-w", "--stdin"]),
             contents,
-            "无法写入所选 Git 内容",
+            tr(
+                "无法写入所选 Git 内容",
+                "Could not write the selected Git content",
+            ),
         )?;
         object_id(line(&output)?)
     }
@@ -669,7 +738,13 @@ impl Repo<'_> {
             {
                 Ok(None)
             }
-            _ => Err(command_error("无法组合选中的同文件变更", &output)),
+            _ => Err(command_error(
+                tr(
+                    "无法组合选中的同文件变更",
+                    "Could not combine the selected changes to the same file",
+                ),
+                &output,
+            )),
         }
     }
 
@@ -686,7 +761,10 @@ impl Repo<'_> {
                 self.command(None)
                     .args(["hash-object", "-w", "-t", "tree", "--stdin"]),
                 b"",
-                "无法读取初始提交的基准树",
+                tr(
+                    "无法读取初始提交的基准树",
+                    "Could not read the base tree of the initial commit",
+                ),
             )?;
             empty = object_id(line(&output)?)?;
             &empty
@@ -703,11 +781,14 @@ impl Repo<'_> {
                 tree,
                 "--",
             ]),
-            "无法读取提交预览的文件列表",
+            tr(
+                "无法读取提交预览的文件列表",
+                "Could not read the file list of the commit preview",
+            ),
         )?;
         let files = commit_files(&output)?;
         if files.is_empty() {
-            return Err("没有可提交的变更".into());
+            return Err(tr("没有可提交的变更", "There are no changes to commit").into());
         }
         let mut command = self.command(None);
         patch::diff_args(&mut command);
@@ -742,7 +823,10 @@ impl Repo<'_> {
                     let default_hooks = checked(
                         self.command(None)
                             .args(["rev-parse", "--git-path", "hooks"]),
-                        "无法读取 Git hooks 路径",
+                        tr(
+                            "无法读取 Git hooks 路径",
+                            "Could not read the Git hooks path",
+                        ),
                     )?;
                     self.worktree
                         .root
@@ -777,13 +861,15 @@ impl Repo<'_> {
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                 ) => {}
             Err(error) => {
-                return Err(format!(
-                    "无法读取 Git hooks 路径 {}（{error}）",
-                    original_hooks.display()
-                ));
+                let path = original_hooks.display();
+                return Err(if is_zh() {
+                    format!("无法读取 Git hooks 路径 {path}（{error}）")
+                } else {
+                    format!("Could not read the Git hooks path {path} ({error})")
+                });
             }
         }
-        write_hook(&hooks.join("reference-transaction"), REFERENCE_HOOK)?;
+        write_hook(&hooks.join("reference-transaction"), &reference_hook())?;
         let mut config = std::ffi::OsString::from("core.hooksPath=");
         config.push(crate::platform::git_path(&hooks));
         command
@@ -844,7 +930,13 @@ impl Repo<'_> {
                 } else if current == *previous {
                     Ok(None)
                 } else {
-                    Err(format!("Git 准备提交 {oid} 后检测到外部引用变更"))
+                    Err(if is_zh() {
+                        format!("Git 准备提交 {oid} 后检测到外部引用变更")
+                    } else {
+                        format!(
+                            "An external ref change was detected after Git prepared commit {oid}"
+                        )
+                    })
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -857,7 +949,10 @@ fn commit_files(bytes: &[u8]) -> Result<Vec<FileChange>, String> {
     let mut records = nul_records(bytes)?;
     let mut files = Vec::new();
     while let Some(code) = records.next() {
-        let first = path_bytes(records.next().ok_or("提交预览缺少文件路径")?)?;
+        let first = path_bytes(records.next().ok_or(tr(
+            "提交预览缺少文件路径",
+            "The commit preview has no file path",
+        ))?)?;
         let mut previous_path = None;
         let mut path = first;
         let kind = match code.first() {
@@ -867,14 +962,23 @@ fn commit_files(bytes: &[u8]) -> Result<Vec<FileChange>, String> {
             Some(b'T') => ChangeKind::TypeChanged,
             Some(b'R' | b'C') => {
                 previous_path = Some(path);
-                path = path_bytes(records.next().ok_or("提交预览缺少重命名目标")?)?;
+                path = path_bytes(records.next().ok_or(tr(
+                    "提交预览缺少重命名目标",
+                    "The commit preview has no rename target",
+                ))?)?;
                 if code.starts_with(b"R") {
                     ChangeKind::Renamed
                 } else {
                     ChangeKind::Copied
                 }
             }
-            _ => return Err("提交预览含未知文件状态".into()),
+            _ => {
+                return Err(tr(
+                    "提交预览含未知文件状态",
+                    "The commit preview has an unknown file status",
+                )
+                .into());
+            }
         };
         files.push(FileChange {
             path,
@@ -925,6 +1029,16 @@ exec "$original" "$@"
 
 // The prepared transaction is the last point at which Git can reject a commit
 // before changing any ref. Verify the exact tree, parent and checkout there.
+fn reference_hook() -> String {
+    REFERENCE_HOOK.replace(
+        "__REJECT_MESSAGE__",
+        tr(
+            "提交的工作树、父提交或索引内容已变化，请刷新并重新确认",
+            "The worktree, parent commit or index content of the commit changed. Refresh and confirm again",
+        ),
+    )
+}
+
 const REFERENCE_HOOK: &str = r#"#!/bin/sh
 set -e
 phase=$1
@@ -938,7 +1052,7 @@ if [ -f "$GITHALO_COMMIT_RECEIPT" ]; then
 fi
 cat > "$GITHALO_REF_TRANSACTION"
 reject() {
-    echo '提交的工作树、父提交或索引内容已变化，请刷新并重新确认' >&2
+    echo '__REJECT_MESSAGE__' >&2
     exit 1
 }
 matched=

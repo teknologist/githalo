@@ -3809,7 +3809,7 @@ fn ref_pill_full(reference: &CommitRef) -> Div {
 
 fn subject(commit: &Commit) -> &str {
     if commit.subject.is_empty() {
-        "（无提交说明）"
+        tr("（无提交说明）", "(no commit message)")
     } else {
         &commit.subject
     }

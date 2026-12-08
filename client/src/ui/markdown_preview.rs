@@ -1064,7 +1064,11 @@ fn render_image_block(
                                         tr("无法加载本地图片", "Unable to load local image")
                                             .to_owned()
                                     } else {
-                                        format!("[图片: {alt_text}]")
+                                        if is_zh() {
+                                            format!("[图片: {alt_text}]")
+                                        } else {
+                                            format!("[Image: {alt_text}]")
+                                        }
                                     })
                                     .into_any_element()
                             }),

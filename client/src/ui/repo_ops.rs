@@ -255,11 +255,20 @@ impl DesktopView {
         let Some(target) = self.active_worktree().cloned() else {
             return;
         };
-        let name_input =
-            cx.new(|cx| TextField::new("标签名（如 v1.0.0）", String::new(), false, cx));
+        let name_input = cx.new(|cx| {
+            TextField::new(
+                tr("标签名（如 v1.0.0）", "Tag name (e.g. v1.0.0)"),
+                String::new(),
+                false,
+                cx,
+            )
+        });
         let message_input = cx.new(|cx| {
             TextField::new(
-                "可选：附注标签说明（留空则创建轻量标签）",
+                tr(
+                    "可选：附注标签说明（留空则创建轻量标签）",
+                    "Optional: tag message (leave empty for a lightweight tag)",
+                ),
                 String::new(),
                 false,
                 cx,
@@ -292,7 +301,14 @@ impl DesktopView {
         let Some(target) = self.active_worktree().cloned() else {
             return;
         };
-        let input = cx.new(|cx| TextField::new("新分支名称", String::new(), false, cx));
+        let input = cx.new(|cx| {
+            TextField::new(
+                tr("新分支名称", "New branch name"),
+                String::new(),
+                false,
+                cx,
+            )
+        });
         self.open_confirmation(
             Dialog::CreateBranchAt(BranchAtForm {
                 target,
@@ -319,7 +335,14 @@ impl DesktopView {
         if !self.daily_can_write() || self.active_worktree() != Some(snapshot.worktree()) {
             return;
         }
-        let input = cx.new(|cx| TextField::new("新分支名称", current_name.clone(), true, cx));
+        let input = cx.new(|cx| {
+            TextField::new(
+                tr("新分支名称", "New branch name"),
+                current_name.clone(),
+                true,
+                cx,
+            )
+        });
         self.open_confirmation(
             Dialog::RenameBranch(RenameBranchForm {
                 snapshot,
@@ -849,29 +872,35 @@ impl DesktopView {
                             .text_color(rgb(theme().text)),
                     )
                     .child(
-                        command_button((prefix, 2000 + index), "三方解冲突…", true, writable)
-                            .h(px(23.))
-                            .text_size(px(11.5))
-                            .when(writable, |btn| {
-                                let open_path = path.clone();
-                                btn.on_click(cx.listener(move |view, _, window, cx| {
-                                    view.open_resolve_conflict_dialog(
-                                        open_path.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                }))
-                            }),
+                        command_button(
+                            (prefix, 2000 + index),
+                            tr("三方解冲突…", "Resolve 3-way…"),
+                            true,
+                            writable,
+                        )
+                        .h(px(23.))
+                        .text_size(px(11.5))
+                        .when(writable, |btn| {
+                            let open_path = path.clone();
+                            btn.on_click(cx.listener(move |view, _, window, cx| {
+                                view.open_resolve_conflict_dialog(open_path.clone(), window, cx);
+                            }))
+                        }),
                     )
                     .child(
-                        command_button((prefix, 1000 + index), "标记已解决", false, writable)
-                            .h(px(23.))
-                            .text_size(px(11.5))
-                            .when(writable, |btn| {
-                                btn.on_click(cx.listener(move |view, _, _, cx| {
-                                    handler(view, resolve_path.clone(), cx);
-                                }))
-                            }),
+                        command_button(
+                            (prefix, 1000 + index),
+                            tr("标记已解决", "Mark resolved"),
+                            false,
+                            writable,
+                        )
+                        .h(px(23.))
+                        .text_size(px(11.5))
+                        .when(writable, |btn| {
+                            btn.on_click(cx.listener(move |view, _, _, cx| {
+                                handler(view, resolve_path.clone(), cx);
+                            }))
+                        }),
                     )
             }))
             .when(extra > 0, |list| {
@@ -879,7 +908,11 @@ impl DesktopView {
                     div()
                         .text_size(px(11.))
                         .text_color(rgb(theme().subtle))
-                        .child(format!("另有 {extra} 个冲突文件，可在 Commit 页查看")),
+                        .child(if is_zh() {
+                            format!("另有 {extra} 个冲突文件，可在 Commit 页查看")
+                        } else {
+                            format!("{extra} more conflicted files, see the Commit page")
+                        }),
                 )
             })
     }
@@ -895,13 +928,17 @@ impl DesktopView {
             (
                 theme().danger_border,
                 theme().error,
-                format!("合并冲突 · 剩 {conflicts} 个文件"),
+                if is_zh() {
+                    format!("合并冲突 · 剩 {conflicts} 个文件")
+                } else {
+                    format!("Merge conflicts · {conflicts} files left")
+                },
             )
         } else {
             (
                 theme().success_border,
                 theme().success,
-                "合并就绪 · 可完成提交".to_owned(),
+                tr("合并就绪 · 可完成提交", "Merge ready · you can commit").to_owned(),
             )
         };
         Some(
@@ -937,7 +974,7 @@ impl DesktopView {
                         .child(
                             command_button(
                                 "sidebar-commit-merge",
-                                "完成合并",
+                                tr("完成合并", "Complete merge"),
                                 conflicts == 0,
                                 can_commit,
                             )
@@ -956,7 +993,7 @@ impl DesktopView {
                             }),
                         )
                         .child(
-                            danger_button("sidebar-abort-merge", "中止…", writable)
+                            danger_button("sidebar-abort-merge", tr("中止…", "Abort…"), writable)
                                 .h(px(24.))
                                 .text_size(px(11.5))
                                 .when(writable, |btn| {
@@ -984,19 +1021,27 @@ impl DesktopView {
             (
                 theme().danger_border,
                 theme().error,
-                format!("Revert 冲突 · 剩 {conflicts} 个文件"),
+                if is_zh() {
+                    format!("Revert 冲突 · 剩 {conflicts} 个文件")
+                } else {
+                    format!("Revert conflicts · {conflicts} files left")
+                },
             )
         } else if status.is_empty_commit() {
             (
                 theme().warn_border,
                 theme().warning,
-                "Revert 空提交 · 可中止".to_owned(),
+                tr("Revert 空提交 · 可中止", "Empty revert · you can abort").to_owned(),
             )
         } else {
             (
                 theme().success_border,
                 theme().success,
-                "Revert 就绪 · 可继续提交".to_owned(),
+                tr(
+                    "Revert 就绪 · 可继续提交",
+                    "Revert ready · you can continue",
+                )
+                .to_owned(),
             )
         };
         Some(
@@ -1037,7 +1082,7 @@ impl DesktopView {
                             row.child(
                                 command_button(
                                     "sidebar-continue-revert",
-                                    "继续",
+                                    tr("继续", "Continue"),
                                     conflicts == 0,
                                     can_continue,
                                 )
@@ -1056,7 +1101,7 @@ impl DesktopView {
                             )
                         })
                         .child(
-                            danger_button("sidebar-abort-revert", "中止…", writable)
+                            danger_button("sidebar-abort-revert", tr("中止…", "Abort…"), writable)
                                 .h(px(24.))
                                 .text_size(px(11.5))
                                 .when(writable, |btn| {
@@ -1085,16 +1130,16 @@ impl DesktopView {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(dialog_heading("撤销最近提交（Undo Commit）"))
+            .child(dialog_heading(tr("撤销最近提交（Undo Commit）", "Undo last commit")))
             .child(review_detail(tr("仓库", "Repository"), githalo::platform::display_path(&dialog.target.root).display().to_string()))
             .child(review_detail(
-                "撤销提交",
+                tr("撤销提交", "Undo commit"),
                 format!("{}  {}", short_oid(&dialog.oid), dialog.subject),
             ))
             .child(
                 div()
                     .text_color(rgb(theme().muted))
-                    .child("将执行 Soft Reset 回到父提交，原提交的全部改动会保留在暂存区中，便于重新编辑后提交。"),
+                    .child(tr("将执行 Soft Reset 回到父提交，原提交的全部改动会保留在暂存区中，便于重新编辑后提交。", "This does a soft reset to the parent commit. All changes from the commit stay staged so you can edit and commit again.")),
             )
             .child(
                 div()
@@ -1103,11 +1148,11 @@ impl DesktopView {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        text_button("cancel-undo-commit", "取消", false)
+                        text_button("cancel-undo-commit", tr("取消", "Cancel"), false)
                             .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx))),
                     )
                     .child(
-                        command_button("confirm-undo-commit", "撤销提交", true, enabled)
+                        command_button("confirm-undo-commit", tr("撤销提交", "Undo commit"), true, enabled)
                             .when(enabled, |btn| {
                                 btn.on_click(cx.listener(move |view, _, window, cx| {
                                     view.close_overlay(window, cx);
@@ -1169,7 +1214,7 @@ impl DesktopView {
                                     .flex_shrink_0()
                                     .text_color(rgb(theme().muted))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child("当前分支"),
+                                    .child(tr("当前分支", "Current branch")),
                             )
                             .child(pill(target_branch, theme().accent_bg, theme().accent_border, theme().link)),
                     )
@@ -1216,7 +1261,7 @@ impl DesktopView {
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(rgb(theme().muted))
-                                    .child("选择 Reset 模式："),
+                                    .child(tr("选择 Reset 模式：", "Choose a reset mode:")),
                             )
                             .children(modes.into_iter().enumerate().map(|(i, item)| {
                                 let selected = mode == item;
@@ -1256,11 +1301,13 @@ impl DesktopView {
                     .when(mode == ResetMode::Hard, |box_div| {
                         let dirty = preview.dirty_files();
                         let warning = if dirty > 0 {
-                            format!(
+                            if is_zh() { format!(
                                 "高风险操作：Hard Reset 将永久丢弃当前工作区和暂存区中 {dirty} 个已跟踪文件的未提交修改！"
-                            )
+                            ) } else { format!(
+                                "High risk: a hard reset will permanently discard uncommitted changes in {dirty} tracked files in the working tree and index."
+                            ) }
                         } else {
-                            "高风险操作：Hard Reset 将强制覆盖暂存区与工作区为目标提交状态，不可撤销。".into()
+                            tr("高风险操作：Hard Reset 将强制覆盖暂存区与工作区为目标提交状态，不可撤销。", "High risk: a hard reset overwrites the index and working tree with the target commit. This cannot be undone.").into()
                         };
                         box_div.child(
                             div()
@@ -1278,18 +1325,30 @@ impl DesktopView {
             }
             None => div().text_color(rgb(theme().subtle)).child(
                 if state.preparing {
-                    "正在读取 Reset 预览…"
+                    tr("正在读取 Reset 预览…", "Loading reset preview…")
                 } else {
-                    state.error.as_deref().unwrap_or("预览已更新，请重新选择")
+                    state.error.as_deref().unwrap_or(tr(
+                        "预览已更新，请重新选择",
+                        "Preview updated, please choose again",
+                    ))
                 }
                 .to_owned(),
             ),
         };
 
         let confirm_btn = if mode == ResetMode::Hard {
-            danger_button("confirm-reset", "确认 Hard Reset", ready)
+            danger_button(
+                "confirm-reset",
+                tr("确认 Hard Reset", "Confirm hard reset"),
+                ready,
+            )
         } else {
-            command_button("confirm-reset", "确认 Reset", true, ready)
+            command_button(
+                "confirm-reset",
+                tr("确认 Reset", "Confirm reset"),
+                true,
+                ready,
+            )
         }
         .when(ready, |btn| {
             btn.on_click(cx.listener(move |view, _, window, cx| {
@@ -1303,7 +1362,10 @@ impl DesktopView {
             .flex_col()
             .gap(px(10.))
             .min_h_0()
-            .child(dialog_heading("重置当前分支（Reset）"))
+            .child(dialog_heading(tr(
+                "重置当前分支（Reset）",
+                "Reset current branch",
+            )))
             .child(
                 div()
                     .id("reset-review-body")
@@ -1327,9 +1389,11 @@ impl DesktopView {
                     .justify_end()
                     .items_center()
                     .gap(px(8.))
-                    .child(text_button("cancel-reset", "取消", false).on_click(
-                        cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                    ))
+                    .child(
+                        text_button("cancel-reset", tr("取消", "Cancel"), false).on_click(
+                            cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
+                        ),
+                    )
                     .child(confirm_btn),
             )
     }
@@ -1374,7 +1438,7 @@ impl DesktopView {
                                     .flex_shrink_0()
                                     .text_color(rgb(theme().muted))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child("写入分支"),
+                                    .child(tr("写入分支", "Write to branch")),
                             )
                             .child(pill(
                                 target_branch,
@@ -1433,14 +1497,14 @@ impl DesktopView {
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(rgb(theme().muted))
-                                        .child("合并提交 · 选择主线父提交（-m）："),
+                                        .child(tr("合并提交 · 选择主线父提交（-m）：", "Merge commit · choose the mainline parent (-m):")),
                                 )
                                 .child(div().flex().flex_wrap().gap(px(6.)).children(
                                     parents.into_iter().enumerate().map(|(i, p_oid)| {
                                         let num = i + 1;
                                         command_button(
                                             ("revert-mainline", num),
-                                            format!("父提交 {num}（{}）", short_oid(&p_oid)),
+                                            if is_zh() { format!("父提交 {num}（{}）", short_oid(&p_oid)) } else { format!("Parent {num} ({})", short_oid(&p_oid)) },
                                             form.mainline == num,
                                             true,
                                         )
@@ -1464,17 +1528,23 @@ impl DesktopView {
                         div()
                             .text_size(px(11.5))
                             .text_color(rgb(theme().muted))
-                            .child(format!(
+                            .child(if is_zh() { format!(
                                 "将创建一条新的反向提交，抵消此提交中 {} 个文件的变更。",
                                 preview.files().len()
-                            )),
+                            ) } else { format!(
+                                "This creates a new commit that undoes the changes to {} files in this commit.",
+                                preview.files().len()
+                            ) }),
                     )
             }
             None => div().text_color(rgb(theme().subtle)).child(
                 if state.preparing {
-                    "正在读取 Revert 预览…"
+                    tr("正在读取 Revert 预览…", "Loading revert preview…")
                 } else {
-                    state.error.as_deref().unwrap_or("预览已更新，请重新选择")
+                    state.error.as_deref().unwrap_or(tr(
+                        "预览已更新，请重新选择",
+                        "Preview updated, please choose again",
+                    ))
                 }
                 .to_owned(),
             ),
@@ -1485,7 +1555,10 @@ impl DesktopView {
             .flex_col()
             .gap(px(10.))
             .min_h_0()
-            .child(dialog_heading("确认 Revert（反向提交）"))
+            .child(dialog_heading(tr(
+                "确认 Revert（反向提交）",
+                "Confirm revert",
+            )))
             .child(
                 div()
                     .id("revert-review-body")
@@ -1509,27 +1582,32 @@ impl DesktopView {
                     .justify_end()
                     .items_center()
                     .gap(px(8.))
-                    .child(text_button("cancel-revert", "取消", false).on_click(
-                        cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                    ))
                     .child(
-                        command_button("confirm-revert", "确认 Revert", true, ready).when(
-                            ready,
-                            |btn| {
-                                btn.on_click(cx.listener(move |view, _, window, cx| {
-                                    view.dispatch_repo_op(
-                                        RepoOpAction::ExecuteRevert {
-                                            preview_id,
-                                            options: RevertOptions {
-                                                mainline: is_merge.then_some(mainline),
-                                            },
-                                        },
-                                        cx,
-                                    );
-                                    view.dismiss_overlay_after_submit(window, cx);
-                                }))
-                            },
+                        text_button("cancel-revert", tr("取消", "Cancel"), false).on_click(
+                            cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
                         ),
+                    )
+                    .child(
+                        command_button(
+                            "confirm-revert",
+                            tr("确认 Revert", "Confirm revert"),
+                            true,
+                            ready,
+                        )
+                        .when(ready, |btn| {
+                            btn.on_click(cx.listener(move |view, _, window, cx| {
+                                view.dispatch_repo_op(
+                                    RepoOpAction::ExecuteRevert {
+                                        preview_id,
+                                        options: RevertOptions {
+                                            mainline: is_merge.then_some(mainline),
+                                        },
+                                    },
+                                    cx,
+                                );
+                                view.dismiss_overlay_after_submit(window, cx);
+                            }))
+                        }),
                     ),
             )
     }
@@ -1591,7 +1669,11 @@ impl DesktopView {
                                 theme().success_border,
                                 theme().success,
                             ))
-                            .child(div().text_color(rgb(theme().subtle)).child("合并到 →"))
+                            .child(
+                                div()
+                                    .text_color(rgb(theme().subtle))
+                                    .child(tr("合并到 →", "Merge into →")),
+                            )
                             .child(pill(
                                 target_branch,
                                 theme().accent_bg,
@@ -1606,7 +1688,7 @@ impl DesktopView {
                         rel_fg,
                     )))
                     .child(review_detail(
-                        "来源提交",
+                        tr("来源提交", "Source commit"),
                         format!(
                             "{}  {}",
                             short_oid(preview.source_oid()),
@@ -1622,7 +1704,7 @@ impl DesktopView {
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(rgb(theme().muted))
-                                    .child("合并策略："),
+                                    .child(tr("合并策略：", "Merge strategy:")),
                             )
                             .children(modes.into_iter().enumerate().map(|(i, item)| {
                                 let selected = mode == item;
@@ -1660,12 +1742,12 @@ impl DesktopView {
             }
             None => div().text_color(rgb(theme().subtle)).child(
                 if state.preparing {
-                    "正在读取合并预览…"
+                    tr("正在读取合并预览…", "Loading merge preview…")
                 } else {
-                    state
-                        .error
-                        .as_deref()
-                        .unwrap_or("预览已更新，请重新选择分支")
+                    state.error.as_deref().unwrap_or(tr(
+                        "预览已更新，请重新选择分支",
+                        "Preview updated, please choose the branch again",
+                    ))
                 }
                 .to_owned(),
             ),
@@ -1676,7 +1758,7 @@ impl DesktopView {
             .flex_col()
             .gap(px(10.))
             .min_h_0()
-            .child(dialog_heading("确认合并分支（Merge）"))
+            .child(dialog_heading(tr("确认合并分支（Merge）", "Confirm merge")))
             .child(
                 div()
                     .id("merge-review-body")
@@ -1700,22 +1782,27 @@ impl DesktopView {
                     .justify_end()
                     .items_center()
                     .gap(px(8.))
-                    .child(text_button("cancel-merge", "取消", false).on_click(
-                        cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
-                    ))
                     .child(
-                        command_button("confirm-merge", "确认合并", true, ready).when(
-                            ready,
-                            |btn| {
-                                btn.on_click(cx.listener(move |view, _, window, cx| {
-                                    view.dispatch_repo_op(
-                                        RepoOpAction::ExecuteMerge { preview_id, mode },
-                                        cx,
-                                    );
-                                    view.dismiss_overlay_after_submit(window, cx);
-                                }))
-                            },
+                        text_button("cancel-merge", tr("取消", "Cancel"), false).on_click(
+                            cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
                         ),
+                    )
+                    .child(
+                        command_button(
+                            "confirm-merge",
+                            tr("确认合并", "Confirm merge"),
+                            true,
+                            ready,
+                        )
+                        .when(ready, |btn| {
+                            btn.on_click(cx.listener(move |view, _, window, cx| {
+                                view.dispatch_repo_op(
+                                    RepoOpAction::ExecuteMerge { preview_id, mode },
+                                    cx,
+                                );
+                                view.dismiss_overlay_after_submit(window, cx);
+                            }))
+                        }),
                     ),
             )
     }
@@ -1731,7 +1818,7 @@ impl DesktopView {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(dialog_heading("中止合并"))
+            .child(dialog_heading(tr("中止合并", "Abort merge")))
             .child(review_detail(
                 tr("仓库", "Repository"),
                 githalo::platform::display_path(&status.worktree().root)
@@ -1739,13 +1826,13 @@ impl DesktopView {
                     .to_string(),
             ))
             .child(review_detail(
-                "进行中合并",
+                tr("进行中合并", "Merge in progress"),
                 status.merge_message().to_owned(),
             ))
             .child(
                 div()
                     .text_color(rgb(theme().muted))
-                    .child("中止将清除 MERGE_HEAD，并恢复合并开始前的索引和工作区状态。"),
+                    .child(tr("中止将清除 MERGE_HEAD，并恢复合并开始前的索引和工作区状态。", "Aborting removes MERGE_HEAD and restores the index and working tree to how they were before the merge.")),
             )
             .child(
                 div()
@@ -1753,11 +1840,11 @@ impl DesktopView {
                     .justify_end()
                     .items_center()
                     .gap(px(8.))
-                    .child(text_button("cancel-abort-merge", "取消", false).on_click(
+                    .child(text_button("cancel-abort-merge", tr("取消", "Cancel"), false).on_click(
                         cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
                     ))
                     .child(
-                        danger_button("confirm-abort-merge", "中止合并", enabled).when(
+                        danger_button("confirm-abort-merge", tr("中止合并", "Abort merge"), enabled).when(
                             enabled,
                             |btn| {
                                 btn.on_click(cx.listener(move |view, _, window, cx| {
@@ -1786,7 +1873,7 @@ impl DesktopView {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(dialog_heading("中止 Revert"))
+            .child(dialog_heading(tr("中止 Revert", "Abort revert")))
             .child(review_detail(
                 tr("仓库", "Repository"),
                 githalo::platform::display_path(&status.worktree().root)
@@ -1794,7 +1881,7 @@ impl DesktopView {
                     .to_string(),
             ))
             .child(review_detail(
-                "进行中提交",
+                tr("进行中提交", "Commit in progress"),
                 format!(
                     "{}  {}",
                     short_oid(status.revert_head()),
@@ -1804,7 +1891,7 @@ impl DesktopView {
             .child(
                 div()
                     .text_color(rgb(theme().muted))
-                    .child("中止将清除 REVERT_HEAD，并恢复 Revert 开始前的索引和工作区状态。"),
+                    .child(tr("中止将清除 REVERT_HEAD，并恢复 Revert 开始前的索引和工作区状态。", "Aborting removes REVERT_HEAD and restores the index and working tree to how they were before the revert.")),
             )
             .child(
                 div()
@@ -1812,11 +1899,11 @@ impl DesktopView {
                     .justify_end()
                     .items_center()
                     .gap(px(8.))
-                    .child(text_button("cancel-abort-revert", "取消", false).on_click(
+                    .child(text_button("cancel-abort-revert", tr("取消", "Cancel"), false).on_click(
                         cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
                     ))
                     .child(
-                        danger_button("confirm-abort-revert", "中止 Revert", enabled).when(
+                        danger_button("confirm-abort-revert", tr("中止 Revert", "Abort revert"), enabled).when(
                             enabled,
                             |btn| {
                                 btn.on_click(cx.listener(move |view, _, window, cx| {
@@ -2148,17 +2235,17 @@ impl DesktopView {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(dialog_heading(format!("删除分支 “{}”", form.name)))
+            .child(dialog_heading(if is_zh() { format!("删除分支 “{}”", form.name) } else { format!("Delete branch '{}'", form.name) }))
             .child(
                 div()
                     .text_color(rgb(theme().muted))
-                    .child("默认执行安全删除（-d），若该分支包含未合并提交会被 Git 阻止。"),
+                    .child(tr("默认执行安全删除（-d），若该分支包含未合并提交会被 Git 阻止。", "By default this is a safe delete (-d). Git blocks it if the branch has unmerged commits.")),
             )
             .child(
                 div()
                     .id("force-delete-branch")
                     .role(Role::CheckBox)
-                    .aria_label("强制删除")
+                    .aria_label(tr("强制删除", "Force delete"))
                     .aria_toggled(if force { Toggled::True } else { Toggled::False })
                     .tab_index(0)
                     .flex()
@@ -2172,7 +2259,7 @@ impl DesktopView {
                     .child(
                         div()
                             .text_color(rgb(if force { theme().error } else { theme().text }))
-                            .child("强制删除（-D，丢弃未合并提交引用）"),
+                            .child(tr("强制删除（-D，丢弃未合并提交引用）", "Force delete (-D, drops unmerged commits)")),
                     )
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(Overlay::Dialog(Dialog::DeleteBranch(form))) = &mut view.overlay
@@ -2188,16 +2275,16 @@ impl DesktopView {
                     .justify_end()
                     .items_center()
                     .gap(px(8.))
-                    .child(text_button("cancel-delete-branch", "取消", false).on_click(
+                    .child(text_button("cancel-delete-branch", tr("取消", "Cancel"), false).on_click(
                         cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
                     ))
                     .child(
                         danger_button(
                             "confirm-delete-branch",
                             if force {
-                                "强制删除分支"
+                                tr("强制删除分支", "Force delete branch")
                             } else {
-                                "删除分支"
+                                tr("删除分支", "Delete branch")
                             },
                             enabled,
                         )
@@ -2482,9 +2569,9 @@ impl DesktopView {
                                 command_button(
                                     "resolve-accept-yours",
                                     if c.yours.is_some() {
-                                        "采用本地（Yours）"
+                                        tr("采用本地（Yours）", "Use yours")
                                     } else {
-                                        "按本地删除文件（Yours）"
+                                        tr("按本地删除文件（Yours）", "Delete file (yours)")
                                     },
                                     !custom_mode,
                                     writable,
@@ -2506,9 +2593,9 @@ impl DesktopView {
                                 command_button(
                                     "resolve-accept-theirs",
                                     if c.theirs.is_some() {
-                                        "采用传入（Theirs）"
+                                        tr("采用传入（Theirs）", "Use theirs")
                                     } else {
-                                        "按传入删除文件（Theirs）"
+                                        tr("按传入删除文件（Theirs）", "Delete file (theirs)")
                                     },
                                     false,
                                     writable,
@@ -2607,7 +2694,7 @@ impl DesktopView {
                             })
                             .child(div().flex_1())
                             .child(
-                                text_button("cancel-resolve-conflict", "关闭", false).on_click(
+                                text_button("cancel-resolve-conflict", tr("关闭", "Close"), false).on_click(
                                     cx.listener(|view, _, window, cx| {
                                         view.close_overlay(window, cx)
                                     }),
@@ -2617,7 +2704,7 @@ impl DesktopView {
                 (c.operation_label.clone(), body)
             }
             None => (
-                "三方解冲突".to_owned(),
+                tr("三方解冲突", "3-way conflict resolution").to_owned(),
                 div()
                     .flex()
                     .flex_col()
@@ -2625,15 +2712,21 @@ impl DesktopView {
                     .child(
                         div().text_color(rgb(theme().subtle)).child(
                             if state.conflict_loading {
-                                "正在读取 Base / Yours / Theirs 三方内容…"
+                                tr(
+                                    "正在读取 Base / Yours / Theirs 三方内容…",
+                                    "Loading base, yours and theirs…",
+                                )
                             } else {
-                                state.error.as_deref().unwrap_or("无法读取该冲突文件")
+                                state.error.as_deref().unwrap_or(tr(
+                                    "无法读取该冲突文件",
+                                    "Could not read this conflicted file",
+                                ))
                             }
                             .to_owned(),
                         ),
                     )
                     .child(div().flex().justify_end().child(
-                        text_button("close-conflict-loading", "关闭", false).on_click(
+                        text_button("close-conflict-loading", tr("关闭", "Close"), false).on_click(
                             cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
                         ),
                     )),
@@ -3043,7 +3136,10 @@ fn conflict_pane(
             .p(px(12.))
             .text_size(px(11.5))
             .text_color(rgb(theme().subtle))
-            .child("此侧无内容（文件未存在或已删除）")
+            .child(tr(
+                "此侧无内容（文件未存在或已删除）",
+                "Nothing on this side (file missing or deleted)",
+            ))
             .into_any_element(),
     };
     div()
@@ -3079,8 +3175,14 @@ fn short_branch_label(reference: Option<&std::ffi::OsStr>, oid: Option<&str>) ->
         })
         .unwrap_or_else(|| {
             oid.map_or_else(
-                || "分离 HEAD".into(),
-                |oid| format!("分离 HEAD ({})", short_oid(oid)),
+                || tr("分离 HEAD", "Detached HEAD").into(),
+                |oid| {
+                    if is_zh() {
+                        format!("分离 HEAD ({})", short_oid(oid))
+                    } else {
+                        format!("Detached HEAD ({})", short_oid(oid))
+                    }
+                },
             )
         })
 }

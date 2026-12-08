@@ -8,6 +8,7 @@ use std::{
 };
 
 use super::{ChangeHunk, command_error, io_error};
+use crate::i18n::tr;
 
 const PREVIEW_LIMIT: usize = 512 * 1024;
 pub(super) const FULL_PREVIEW_LIMIT: usize = 4 * 1024 * 1024;
@@ -57,7 +58,7 @@ pub(super) fn read_preview_with_limit(
     no_index: bool,
     limit: usize,
 ) -> Result<Preview, String> {
-    let task = "无法读取文件差异";
+    let task = tr("无法读取文件差异", "Could not read the file diff");
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -120,9 +121,15 @@ impl Preview {
         let mut text = String::from_utf8_lossy(&self.bytes).into_owned();
         if self.truncated() {
             if self.limit >= FULL_PREVIEW_LIMIT {
-                text.push_str("\n… 差异较大，仅预览前 4 MiB …");
+                text.push_str(tr(
+                    "\n… 差异较大，仅预览前 4 MiB …",
+                    "\n… Large diff, previewing only the first 4 MiB …",
+                ));
             } else {
-                text.push_str("\n… 差异较大，仅预览前 512 KiB …");
+                text.push_str(tr(
+                    "\n… 差异较大，仅预览前 512 KiB …",
+                    "\n… Large diff, previewing only the first 512 KiB …",
+                ));
             }
         }
         text
@@ -200,11 +207,22 @@ impl Preview {
         let ids: BTreeSet<_> = selected.iter().copied().collect();
         if ids.is_empty() || ids.len() != selected.len() || ids.iter().any(|&id| id >= shown.len())
         {
-            return Err("所选变更块无效，请重新选择".into());
+            return Err(tr(
+                "所选变更块无效，请重新选择",
+                "The selected hunk is invalid. Select it again",
+            )
+            .into());
         }
-        let hunks = self.text_hunks().ok_or("该差异只能按文件操作")?;
+        let hunks = self.text_hunks().ok_or(tr(
+            "该差异只能按文件操作",
+            "This diff can only be handled per file",
+        ))?;
         if hunks.len() != shown.len() {
-            return Err("该差异只能按文件操作".into());
+            return Err(tr(
+                "该差异只能按文件操作",
+                "This diff can only be handled per file",
+            )
+            .into());
         }
         let mut patch = self.bytes[..hunks[0].header.start].to_vec();
         let source: Vec<_> = source.split_inclusive(|&byte| byte == b'\n').collect();
@@ -218,25 +236,38 @@ impl Preview {
             } else {
                 (hunk.old, hunk.new)
             };
-            let before_start = before.offset().ok_or("无效的变更块行号")?;
+            let before_start = before
+                .offset()
+                .ok_or(tr("无效的变更块行号", "Invalid hunk line number"))?;
             let old_end = before_start
                 .checked_add(before.count)
-                .ok_or("变更块行号溢出")?;
+                .ok_or(tr("变更块行号溢出", "Hunk line number overflow"))?;
             if source_cursor > before_start || old_end > source.len() {
-                return Err("变更块与原始文件行号不匹配".into());
+                return Err(tr(
+                    "变更块与原始文件行号不匹配",
+                    "The hunk does not match the original file line numbers",
+                )
+                .into());
             }
             for line in &source[source_cursor..before_start] {
                 expected.extend_from_slice(line);
             }
             let raw_body = &self.bytes[hunk.body.clone()];
-            let (old_lines, new_lines) = hunk_lines(raw_body).ok_or("无法解析 Git 变更块的内容")?;
+            let (old_lines, new_lines) = hunk_lines(raw_body).ok_or(tr(
+                "无法解析 Git 变更块的内容",
+                "Could not parse the Git hunk content",
+            ))?;
             let (preimage, postimage) = if reverse {
                 (new_lines, old_lines)
             } else {
                 (old_lines, new_lines)
             };
             if preimage != source[before_start..old_end] || postimage.len() != after.count {
-                return Err("变更块与原始文件内容不匹配".into());
+                return Err(tr(
+                    "变更块与原始文件内容不匹配",
+                    "The hunk does not match the original file content",
+                )
+                .into());
             }
             for line in postimage {
                 expected.extend_from_slice(line);
@@ -247,7 +278,7 @@ impl Preview {
             // Keep the source coordinates and adjust the destination to this exact subset.
             let adjusted_offset = before_start
                 .checked_add_signed(delta)
-                .ok_or("变更块行号溢出")?;
+                .ok_or(tr("变更块行号溢出", "Hunk line number overflow"))?;
             let adjusted = Span {
                 start: adjusted_offset + usize::from(after.count != 0),
                 count: after.count,

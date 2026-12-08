@@ -1,4 +1,5 @@
 use super::{Event, Update};
+use crate::i18n::{is_zh, tr};
 use crate::registry::Registry;
 use async_channel::{Receiver, Sender, unbounded};
 use std::{fs, path::PathBuf, thread};
@@ -78,9 +79,9 @@ impl StoreHandle {
         op: impl FnOnce(&mut Registry) -> Result<Event, String> + Send + 'static,
     ) {
         if self.store_queue.try_send(Box::new(op)).is_err() {
-            let _ = self
-                .events
-                .try_send(Update(Event::Error("仓库登记不可用".into())));
+            let _ = self.events.try_send(Update(Event::Error(
+                tr("仓库登记不可用", "The repository registry is unavailable").into(),
+            )));
         }
     }
 
@@ -96,8 +97,12 @@ impl StoreHandle {
                 let _ = tx.send(op(db));
                 Ok(Event::Noop)
             }))
-            .map_err(|_| "仓库登记不可用".to_owned())?;
-        rx.recv().map_err(|_| "仓库登记不可用".to_owned())?
+            .map_err(|_| {
+                tr("仓库登记不可用", "The repository registry is unavailable").to_owned()
+            })?;
+        rx.recv().map_err(|_| {
+            tr("仓库登记不可用", "The repository registry is unavailable").to_owned()
+        })?
     }
 }
 
@@ -118,9 +123,11 @@ impl Runtime {
                 let mut db = match open() {
                     Ok(db) => db,
                     Err(e) => {
-                        let _ = results.send_blocking(Update(Event::Error(format!(
-                            "无法打开仓库登记（{e}）"
-                        ))));
+                        let _ = results.send_blocking(Update(Event::Error(if is_zh() {
+                            format!("无法打开仓库登记（{e}）")
+                        } else {
+                            format!("Could not open the repository registry ({e})")
+                        })));
                         return;
                     }
                 };

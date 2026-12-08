@@ -9,6 +9,7 @@ use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd,
 };
 
+use crate::i18n::{is_zh, tr};
 use crate::syntax::{self, SyntaxSpan};
 
 /// 允许解析预览的 Markdown 源文档上限（512 KiB），超限截断并提示切换源码。
@@ -1216,12 +1217,18 @@ fn normalize_repo_relative(
             "" | "." => {}
             ".." => {
                 if stack.pop().is_none() {
-                    return Err("目标路径超出了当前仓库范围");
+                    return Err(tr(
+                        "目标路径超出了当前仓库范围",
+                        "The target path is outside the repository",
+                    ));
                 }
             }
             part => {
                 if stack.is_empty() && part == ".git" {
-                    return Err("不允许直接访问 .git 内部目录");
+                    return Err(tr(
+                        "不允许直接访问 .git 内部目录",
+                        "Direct access to the .git directory is not allowed",
+                    ));
                 }
                 stack.push(part.to_owned());
             }
@@ -1243,7 +1250,7 @@ pub fn resolve_link_target(
 ) -> ResolvedLink {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
-        return ResolvedLink::Unsupported("空链接目标".into());
+        return ResolvedLink::Unsupported(tr("空链接目标", "The link target is empty").into());
     }
 
     let lower = trimmed.to_ascii_lowercase();
@@ -1252,7 +1259,11 @@ pub fn resolve_link_target(
         return ResolvedLink::ExternalUrl(trimmed.to_owned());
     }
     if has_uri_scheme(trimmed) {
-        return ResolvedLink::Unsupported(format!("不支持打开该链接协议：{trimmed}"));
+        return ResolvedLink::Unsupported(if is_zh() {
+            format!("不支持打开该链接协议：{trimmed}")
+        } else {
+            format!("Cannot open this link protocol: {trimmed}")
+        });
     }
 
     if let Some(anchor) = trimmed.strip_prefix('#') {
@@ -1271,7 +1282,13 @@ pub fn resolve_link_target(
     };
 
     let Ok(root_real) = worktree_root.canonicalize() else {
-        return ResolvedLink::Unsupported("无法访问当前仓库根目录".into());
+        return ResolvedLink::Unsupported(
+            tr(
+                "无法访问当前仓库根目录",
+                "Could not access the repository root",
+            )
+            .into(),
+        );
     };
     let candidate = if relative.as_os_str().is_empty() {
         root_real.clone()
@@ -1279,20 +1296,45 @@ pub fn resolve_link_target(
         root_real.join(&relative)
     };
     let Ok(real) = candidate.canonicalize() else {
-        return ResolvedLink::Unsupported(format!("仓内目标不存在：{}", relative.display()));
+        return ResolvedLink::Unsupported(if is_zh() {
+            format!("仓内目标不存在：{}", relative.display())
+        } else {
+            format!(
+                "Target does not exist in the repository: {}",
+                relative.display()
+            )
+        });
     };
     if !real.starts_with(&root_real) {
-        return ResolvedLink::Unsupported("目标路径超出了当前仓库范围".into());
+        return ResolvedLink::Unsupported(
+            tr(
+                "目标路径超出了当前仓库范围",
+                "The target path is outside the repository",
+            )
+            .into(),
+        );
     }
     let Ok(verified_rel) = real.strip_prefix(&root_real) else {
-        return ResolvedLink::Unsupported("目标路径超出了当前仓库范围".into());
+        return ResolvedLink::Unsupported(
+            tr(
+                "目标路径超出了当前仓库范围",
+                "The target path is outside the repository",
+            )
+            .into(),
+        );
     };
     if verified_rel
         .components()
         .next()
         .is_some_and(|c| c.as_os_str() == ".git")
     {
-        return ResolvedLink::Unsupported("不允许直接访问 .git 内部目录".into());
+        return ResolvedLink::Unsupported(
+            tr(
+                "不允许直接访问 .git 内部目录",
+                "Direct access to the .git directory is not allowed",
+            )
+            .into(),
+        );
     }
 
     if real.is_dir() {
@@ -1303,7 +1345,11 @@ pub fn resolve_link_target(
             anchor,
         }
     } else {
-        ResolvedLink::Unsupported(format!("不支持打开该文件类型：{}", relative.display()))
+        ResolvedLink::Unsupported(if is_zh() {
+            format!("不支持打开该文件类型：{}", relative.display())
+        } else {
+            format!("Cannot open this file type: {}", relative.display())
+        })
     }
 }
 

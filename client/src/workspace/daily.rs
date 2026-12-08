@@ -7,6 +7,7 @@ use std::{
 
 use super::{Event, Panel, Workspace};
 use crate::git::FetchOutcome;
+use crate::i18n::{is_zh, tr};
 use crate::{
     branch_ops::{
         self, BranchSnapshot, PullStrategy, PushOptions, RemoteOperation, RemoteOutcome,
@@ -344,11 +345,17 @@ impl Workspace {
         let matches_active = self.current_target().as_ref() == Some(target)
             || self.owner_target().as_ref() == Some(target);
         if !matches_active {
-            self.daily_error("操作目标已改变，请在当前工作树重新选择");
+            self.daily_error(tr(
+                "操作目标已改变，请在当前工作树重新选择",
+                "The target changed. Select it again in the current worktree",
+            ));
             return false;
         }
         if self.writing(target.id) {
-            self.daily_error("此工作树的 Git 操作仍在进行");
+            self.daily_error(tr(
+                "此工作树的 Git 操作仍在进行",
+                "A Git operation is still running in this worktree",
+            ));
             return false;
         }
         true
@@ -395,7 +402,10 @@ impl Workspace {
             .iter()
             .any(|id| self.writing(*id))
         {
-            self.daily_error("此仓库的关联工作树正在执行 Git 操作，请稍后重试");
+            self.daily_error(tr(
+                "此仓库的关联工作树正在执行 Git 操作，请稍后重试",
+                "A linked worktree of this repository is running a Git operation. Try again later",
+            ));
             return;
         }
         if self
@@ -403,7 +413,10 @@ impl Workspace {
             .iter()
             .any(|id| self.repo(*id).is_some_and(|r| r.fetching))
         {
-            self.daily_error("此仓库正在获取远端引用，请在获取结束后执行写操作");
+            self.daily_error(tr(
+                "此仓库正在获取远端引用，请在获取结束后执行写操作",
+                "This repository is fetching remote refs. Try again when the fetch finishes",
+            ));
             return;
         }
         let serial = self.next_id();
@@ -472,7 +485,11 @@ impl Workspace {
                             });
                         f(reporter)
                     } else {
-                        Err("工作树登记或路径已变化，请重新选择".into())
+                        Err(tr(
+                            "工作树登记或路径已变化，请重新选择",
+                            "The worktree registration or path changed. Select it again",
+                        )
+                        .into())
                     }
                 });
             event(DailyEvent::Written {
@@ -510,20 +527,27 @@ impl Workspace {
                     || self.daily.diff_loading
                     || !same(&self.daily.diff, &diff)
                 {
-                    self.daily_error("变更预览已更新，请重新选择文件或变更块");
+                    self.daily_error(tr(
+                        "变更预览已更新，请重新选择文件或变更块",
+                        "The change preview was updated. Select the file or hunk again",
+                    ));
                     return;
                 }
                 let target = diff.worktree.clone();
                 self.write(target.clone(), move || {
                     staging::update_index(&target, &diff, &hunks)?;
                     let verb = match diff.side {
-                        DiffSide::Unstaged => "已暂存",
-                        DiffSide::Staged => "已取消暂存",
+                        DiffSide::Unstaged => tr("已暂存", "Staged"),
+                        DiffSide::Staged => tr("已取消暂存", "Unstaged"),
                     };
                     let unit = if hunks.is_empty() {
                         String::new()
                     } else {
-                        format!("，{} 个变更块", hunks.len())
+                        if is_zh() {
+                            format!("，{} 个变更块", hunks.len())
+                        } else {
+                            format!(", {} hunks", hunks.len())
+                        }
                     };
                     Ok(Effect::IndexChanged(format!(
                         "{verb} {}{unit}",
@@ -536,16 +560,27 @@ impl Workspace {
                     || self.daily.changes_loading
                     || !same(&self.daily.changes, &snapshot)
                 {
-                    self.daily_error("工作区变更已更新，请重新操作");
+                    self.daily_error(tr(
+                        "工作区变更已更新，请重新操作",
+                        "The working tree changed. Try again",
+                    ));
                     return;
                 }
                 let target = snapshot.worktree.clone();
                 self.write(target.clone(), move || {
                     let count = staging::batch_stage_paths(&target, &snapshot, &paths)?;
                     let msg = if count == 1 {
-                        format!("已暂存 {}", paths[0].display())
+                        if is_zh() {
+                            format!("已暂存 {}", paths[0].display())
+                        } else {
+                            format!("Staged {}", paths[0].display())
+                        }
                     } else {
-                        format!("已暂存 {count} 个文件")
+                        if is_zh() {
+                            format!("已暂存 {count} 个文件")
+                        } else {
+                            format!("Staged {count} files")
+                        }
                     };
                     Ok(Effect::IndexChanged(msg))
                 });
@@ -555,16 +590,27 @@ impl Workspace {
                     || self.daily.changes_loading
                     || !same(&self.daily.changes, &snapshot)
                 {
-                    self.daily_error("工作区变更已更新，请重新操作");
+                    self.daily_error(tr(
+                        "工作区变更已更新，请重新操作",
+                        "The working tree changed. Try again",
+                    ));
                     return;
                 }
                 let target = snapshot.worktree.clone();
                 self.write(target.clone(), move || {
                     let count = staging::batch_unstage_paths(&target, &snapshot, &paths)?;
                     let msg = if count == 1 {
-                        format!("已取消暂存 {}", paths[0].display())
+                        if is_zh() {
+                            format!("已取消暂存 {}", paths[0].display())
+                        } else {
+                            format!("Unstaged {}", paths[0].display())
+                        }
                     } else {
-                        format!("已取消暂存 {count} 个文件")
+                        if is_zh() {
+                            format!("已取消暂存 {count} 个文件")
+                        } else {
+                            format!("Unstaged {count} files")
+                        }
                     };
                     Ok(Effect::IndexChanged(msg))
                 });
@@ -573,11 +619,23 @@ impl Workspace {
                 self.write(target.clone(), move || {
                     let added = staging::add_to_gitignore(&target, &paths)?;
                     let msg = if added == 0 {
-                        "所选路径已在 .gitignore 中".to_owned()
+                        tr(
+                            "所选路径已在 .gitignore 中",
+                            "The selected paths are already in .gitignore",
+                        )
+                        .to_owned()
                     } else if added == 1 {
-                        format!("已添加到 .gitignore：{}", paths[0].display())
+                        if is_zh() {
+                            format!("已添加到 .gitignore：{}", paths[0].display())
+                        } else {
+                            format!("Added to .gitignore: {}", paths[0].display())
+                        }
                     } else {
-                        format!("已将 {added} 项路径添加到 .gitignore")
+                        if is_zh() {
+                            format!("已将 {added} 项路径添加到 .gitignore")
+                        } else {
+                            format!("Added {added} paths to .gitignore")
+                        }
                     };
                     Ok(Effect::Changed(msg))
                 });
@@ -592,11 +650,14 @@ impl Workspace {
                     || self.daily.changes_loading
                     || !same(&self.daily.changes, &snapshot)
                 {
-                    self.daily_error("工作区预览已更新，请重新确认");
+                    self.daily_error(tr(
+                        "工作区预览已更新，请重新确认",
+                        "The working tree preview was updated. Check it again",
+                    ));
                     return;
                 }
                 if message.trim().is_empty() {
-                    self.daily_error("请填写提交信息");
+                    self.daily_error(tr("请填写提交信息", "Enter a commit message"));
                     return;
                 }
                 let target = snapshot.worktree.clone();
@@ -625,33 +686,50 @@ impl Workspace {
                         .as_ref()
                         .is_some_and(|d| self.daily.diff_loading || !same(&self.daily.diff, d))
                 {
-                    self.daily_error("工作区预览已更新，请重新核对选择");
+                    self.daily_error(tr(
+                        "工作区预览已更新，请重新核对选择",
+                        "The working tree preview was updated. Check your selection again",
+                    ));
                     return;
                 }
                 if message.trim().is_empty() {
-                    self.daily_error("请填写提交信息");
+                    self.daily_error(tr("请填写提交信息", "Enter a commit message"));
                     return;
                 }
                 if diff.is_none() && !hunks.is_empty() {
-                    self.daily_error("请选择具体文件的变更块");
+                    self.daily_error(tr(
+                        "请选择具体文件的变更块",
+                        "Select hunks from a specific file",
+                    ));
                     return;
                 }
                 self.prepare_review(move || {
                     let (scope, label) = match diff {
-                        None => (CommitScope::AllStaged, "所有已暂存变更".to_owned()),
+                        None => (
+                            CommitScope::AllStaged,
+                            tr("所有已暂存变更", "All staged changes").to_owned(),
+                        ),
                         Some(diff) => {
                             let path = diff.file.path.display();
                             let side = match diff.side {
-                                DiffSide::Staged => "已暂存",
-                                DiffSide::Unstaged => "未暂存",
+                                DiffSide::Staged => tr("已暂存", "staged"),
+                                DiffSide::Unstaged => tr("未暂存", "unstaged"),
                             };
                             let (item, label) = if hunks.is_empty() {
                                 (
                                     CommitSelection::File((*diff).clone()),
-                                    format!("仅 {path} 的{side}变更"),
+                                    if is_zh() {
+                                        format!("仅 {path} 的{side}变更")
+                                    } else {
+                                        format!("Only {side} changes in {path}")
+                                    },
                                 )
                             } else {
-                                let label = format!("仅 {path} 的 {} 个{side}变更块", hunks.len());
+                                let label = if is_zh() {
+                                    format!("仅 {path} 的 {} 个{side}变更块", hunks.len())
+                                } else {
+                                    format!("Only {} {side} hunks in {path}", hunks.len())
+                                };
                                 (
                                     CommitSelection::Hunks {
                                         diff: (*diff).clone(),
@@ -684,26 +762,40 @@ impl Workspace {
                     || self.daily.changes_loading
                     || !same(&self.daily.changes, &snapshot)
                 {
-                    self.daily_error("工作区预览已更新，请重新核对选择");
+                    self.daily_error(tr(
+                        "工作区预览已更新，请重新核对选择",
+                        "The working tree preview was updated. Check your selection again",
+                    ));
                     return;
                 }
                 if message.trim().is_empty() {
-                    self.daily_error("请填写提交信息");
+                    self.daily_error(tr("请填写提交信息", "Enter a commit message"));
                     return;
                 }
                 if include_full.is_empty() && include_staged_only.is_empty() {
-                    self.daily_error("请勾选要提交的文件");
+                    self.daily_error(tr("请勾选要提交的文件", "Select the files to commit"));
                     return;
                 }
                 self.prepare_review(move || {
                     let total = include_full.len() + include_staged_only.len();
                     let label = if include_staged_only.is_empty() {
-                        format!("已勾选的 {total} 个文件")
+                        if is_zh() {
+                            format!("已勾选的 {total} 个文件")
+                        } else {
+                            format!("{total} checked files")
+                        }
                     } else {
-                        format!(
-                            "已勾选的 {total} 个文件（含 {} 个部分暂存）",
-                            include_staged_only.len()
-                        )
+                        if is_zh() {
+                            format!(
+                                "已勾选的 {total} 个文件（含 {} 个部分暂存）",
+                                include_staged_only.len()
+                            )
+                        } else {
+                            format!(
+                                "{total} checked files ({} partly staged)",
+                                include_staged_only.len()
+                            )
+                        }
                     };
                     let scope = CommitScope::CheckedPaths {
                         include_full,
@@ -754,17 +846,29 @@ impl Workspace {
                 reference,
             } => {
                 if !same(&self.daily.branches, &snapshot) {
-                    self.daily_error("分支列表已更新，请重新选择");
+                    self.daily_error(tr(
+                        "分支列表已更新，请重新选择",
+                        "The branch list was updated. Select the branch again",
+                    ));
                     return;
                 }
                 self.write(snapshot.worktree().clone(), move || {
                     branch_ops::switch_branch(&snapshot, &reference)?;
-                    Ok(Effect::Changed(format!(
-                        "已切换到 {}",
-                        reference
-                            .to_string_lossy()
-                            .trim_start_matches("refs/heads/")
-                    )))
+                    Ok(Effect::Changed(if is_zh() {
+                        format!(
+                            "已切换到 {}",
+                            reference
+                                .to_string_lossy()
+                                .trim_start_matches("refs/heads/")
+                        )
+                    } else {
+                        format!(
+                            "Switched to {}",
+                            reference
+                                .to_string_lossy()
+                                .trim_start_matches("refs/heads/")
+                        )
+                    }))
                 });
             }
             DailyAction::CreateBranch {
@@ -773,15 +877,18 @@ impl Workspace {
                 checkout,
             } => {
                 if !same(&self.daily.branches, &snapshot) {
-                    self.daily_error("分支列表已更新，请重新选择");
+                    self.daily_error(tr(
+                        "分支列表已更新，请重新选择",
+                        "The branch list was updated. Select the branch again",
+                    ));
                     return;
                 }
                 self.write(snapshot.worktree().clone(), move || {
                     branch_ops::create_branch(&snapshot, &name, None, checkout)?;
                     let verb = if checkout {
-                        "已创建并切换到"
+                        tr("已创建并切换到", "Created and switched to")
                     } else {
-                        "已创建分支"
+                        tr("已创建分支", "Created branch")
                     };
                     Ok(Effect::Changed(format!("{verb} {name}")))
                 });
@@ -905,27 +1012,49 @@ impl Workspace {
                             }
                             Ok(RemoteOutcome::Pushed) => {
                                 let mode = if push.force_with_lease {
-                                    "（安全强推）"
+                                    tr("（安全强推）", " (force with lease)")
                                 } else {
                                     ""
                                 };
                                 let suffix = push
                                     .up_to_oid
                                     .as_deref()
-                                    .map(|oid| format!("，上界 {}", short_oid(oid)))
+                                    .map(|oid| {
+                                        if is_zh() {
+                                            format!("，上界 {}", short_oid(oid))
+                                        } else {
+                                            format!(", up to {}", short_oid(oid))
+                                        }
+                                    })
                                     .unwrap_or_default();
                                 let text = if is_current_branch {
-                                    format!(
-                                        "已推送{mode}到 {} 的 {}{suffix}",
-                                        preview.remote().to_string_lossy(),
-                                        preview.remote_ref().to_string_lossy()
-                                    )
+                                    if is_zh() {
+                                        format!(
+                                            "已推送{mode}到 {} 的 {}{suffix}",
+                                            preview.remote().to_string_lossy(),
+                                            preview.remote_ref().to_string_lossy()
+                                        )
+                                    } else {
+                                        format!(
+                                            "Pushed{mode} to {} ({}){suffix}",
+                                            preview.remote().to_string_lossy(),
+                                            preview.remote_ref().to_string_lossy()
+                                        )
+                                    }
                                 } else {
-                                    format!(
-                                        "已推送分支 {local_short}{mode} 到 {} 的 {}{suffix}",
-                                        preview.remote().to_string_lossy(),
-                                        preview.remote_ref().to_string_lossy()
-                                    )
+                                    if is_zh() {
+                                        format!(
+                                            "已推送分支 {local_short}{mode} 到 {} 的 {}{suffix}",
+                                            preview.remote().to_string_lossy(),
+                                            preview.remote_ref().to_string_lossy()
+                                        )
+                                    } else {
+                                        format!(
+                                            "Pushed branch {local_short}{mode} to {} ({}){suffix}",
+                                            preview.remote().to_string_lossy(),
+                                            preview.remote_ref().to_string_lossy()
+                                        )
+                                    }
                                 };
                                 Ok(Effect::Changed(text))
                             }
@@ -1054,10 +1183,10 @@ impl Workspace {
                 conflicted = conflict.is_some();
                 match conflict {
                     Some(PullStrategy::Merge) => {
-                        Ok("Pull 合并遇到冲突，请在顶部横幅解决冲突后完成合并或中止".to_owned())
+                        Ok(tr("Pull 合并遇到冲突，请在顶部横幅解决冲突后完成合并或中止", "Pull hit merge conflicts. Resolve them in the banner at the top, then finish or abort the merge").to_owned())
                     }
                     Some(PullStrategy::Rebase) => {
-                        Ok("Pull 变基遇到冲突，请在顶部横幅解决冲突后继续或中止".to_owned())
+                        Ok(tr("Pull 变基遇到冲突，请在顶部横幅解决冲突后继续或中止", "Pull hit rebase conflicts. Resolve them in the banner at the top, then continue or abort the rebase").to_owned())
                     }
                     _ => head.map(|oid| {
                         let short = short_oid(&oid);
@@ -1084,7 +1213,7 @@ impl Workspace {
             }
             Effect::Changed(text) | Effect::IndexChanged(text) => Ok(text),
             Effect::Committed { message, oid } => {
-                let text = format!("已提交 {}", short_oid(&oid));
+                let text = if is_zh() { format!("已提交 {}", short_oid(&oid)) } else { format!("Committed {}", short_oid(&oid)) };
                 self.last_commit = Some(CommitReceipt {
                     id: serial,
                     worktree: target.clone(),

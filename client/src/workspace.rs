@@ -1217,7 +1217,13 @@ impl Workspace {
                 });
             }
             Action::RepairRepo { id, .. } | Action::RemoveRepo(id) if self.writing(id) => {
-                self.message = Some("此工作树正在执行 Git 操作，完成后可修改登记".into());
+                self.message = Some(
+                    crate::i18n::tr(
+                        "此工作树正在执行 Git 操作，完成后可修改登记",
+                        "This repository is running a Git operation; try again once finished",
+                    )
+                    .into(),
+                );
             }
             Action::RepairRepo { id, path } => {
                 let store = self.runtime.store_handle();
@@ -1541,7 +1547,13 @@ impl Workspace {
             }
             Event::Patch(tag, data) if tag == self.patch_request => {
                 self.diff_loading = false;
-                self.diff = Some(data.unwrap_or_else(|e| format!("读取 Diff 失败（{e}）")));
+                self.diff = Some(data.unwrap_or_else(|e| {
+                    if crate::i18n::is_zh() {
+                        format!("读取 Diff 失败（{e}）")
+                    } else {
+                        format!("Could not read the diff ({e})")
+                    }
+                }));
             }
             Event::Directory(tag, path, data) if self.dir_requests.get(&path) == Some(&tag) => {
                 self.apply_directory(path, data)
@@ -1716,7 +1728,7 @@ impl Workspace {
         if !members.is_empty() {
             self.groups.push(GroupView {
                 id: None,
-                name: "未分组".into(),
+                name: crate::i18n::tr("未分组", "Ungrouped").into(),
                 expanded: board.ungrouped_expanded,
                 members,
             });

@@ -193,9 +193,15 @@ pub(crate) fn root_error(path: &Path, reason: String) -> String {
                 || reason.contains("File exists")
                 || reason.contains("too big"))
         {
-            return format!(
-                "{reason}。当前 Git 无法将这个长路径用作仓库根目录。请选择更靠近盘符的仓库目录。"
-            );
+            return if crate::i18n::is_zh() {
+                format!(
+                    "{reason}。当前 Git 无法将这个长路径用作仓库根目录。请选择更靠近盘符的仓库目录。"
+                )
+            } else {
+                format!(
+                    "{reason}. Git cannot use this long path as a repository root. Choose a repository folder closer to the drive root."
+                )
+            };
         }
     }
     let _ = path;

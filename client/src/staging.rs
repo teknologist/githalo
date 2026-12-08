@@ -24,12 +24,30 @@ use crate::{
         self, WorktreeIdentity as RepoIdentity, checked, failure, line_content as line, object_id,
         os_string as os_bytes, run, split_at_byte as split_byte, worktree_identity,
     },
+    i18n::{is_zh, tr},
     worktree::WorktreeTarget,
 };
 
-const STALE_CHECKOUT: &str = "当前工作树或 HEAD 已变更，请刷新后重新选择";
-const STALE_DIFF: &str = "文件差异已变更，请刷新并重新选择";
-const STALE_INDEX: &str = "暂存区已变更，请刷新并重新确认";
+fn stale_checkout() -> &'static str {
+    tr(
+        "当前工作树或 HEAD 已变更，请刷新后重新选择",
+        "The worktree or HEAD changed. Refresh and select again",
+    )
+}
+
+fn stale_diff() -> &'static str {
+    tr(
+        "文件差异已变更，请刷新并重新选择",
+        "The file diff changed. Refresh and select again",
+    )
+}
+
+fn stale_index() -> &'static str {
+    tr(
+        "暂存区已变更，请刷新并重新确认",
+        "The index changed. Refresh and confirm again",
+    )
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChangesHead {
@@ -143,7 +161,7 @@ pub fn diff_with_context(
     full_context: bool,
 ) -> Result<ChangeDiff, String> {
     if !snapshot.files(side).contains(file) {
-        return Err(STALE_DIFF.into());
+        return Err(stale_diff().into());
     }
     let repo = Repo::open(&snapshot.worktree)?;
     repo.verify_identity(&snapshot.identity)?;
@@ -161,7 +179,7 @@ pub fn update_index(
     hunk_ids: &[usize],
 ) -> Result<(), String> {
     if worktree != &preview.worktree {
-        return Err(STALE_CHECKOUT.into());
+        return Err(stale_checkout().into());
     }
     let repo = Repo::open(worktree)?;
     repo.verify_identity(&preview.identity)?;
@@ -192,7 +210,11 @@ pub fn update_index(
     let after = repo.entries(Some(&index))?;
     check_changed_paths(&before, &after, confirmed.file.operation_paths())?;
     if before == after {
-        return Err("选中的差异未产生索引变更".into());
+        return Err(tr(
+            "选中的差异未产生索引变更",
+            "The selected diff makes no index change",
+        )
+        .into());
     }
     // Re-read the original index/worktree comparison after Git consumed its input.
     let current = repo.changes_for_file(None, &preview.file)?;
@@ -211,13 +233,17 @@ pub fn apply_diff_block_to_index(
     append: bool,
 ) -> Result<(), String> {
     if worktree != &preview.worktree {
-        return Err(STALE_CHECKOUT.into());
+        return Err(stale_checkout().into());
     }
     if matches!(
         preview.file.kind,
         ChangeKind::Conflicted(_) | ChangeKind::TypeChanged | ChangeKind::Untracked
     ) {
-        return Err("当前文件类型不支持按差异块更新暂存区".into());
+        return Err(tr(
+            "当前文件类型不支持按差异块更新暂存区",
+            "This file type does not support staging by hunk",
+        )
+        .into());
     }
     let repo = Repo::open(worktree)?;
     repo.verify_identity(&preview.identity)?;
@@ -236,7 +262,10 @@ pub fn apply_diff_block_to_index(
             let bytes = checked(
                 repo.command(Some(&index))
                     .args(["cat-file", "blob", &entry.oid]),
-                "无法读取暂存区文件内容",
+                tr(
+                    "无法读取暂存区文件内容",
+                    "Could not read the staged file content",
+                ),
             )?;
             (bytes, entry.mode.clone())
         }
@@ -250,7 +279,13 @@ pub fn apply_diff_block_to_index(
                 .unwrap_or_else(|| "100644".to_owned());
             (Vec::new(), head_mode)
         }
-        None => return Err("所选差异块缺少对应的暂存区文件".into()),
+        None => {
+            return Err(tr(
+                "所选差异块缺少对应的暂存区文件",
+                "The selected hunk has no matching staged file",
+            )
+            .into());
+        }
     };
 
     let updated_bytes = match confirmed.side {
@@ -268,7 +303,11 @@ pub fn apply_diff_block_to_index(
     };
 
     if updated_bytes == base_bytes {
-        return Err("选中的差异块未产生索引变更".into());
+        return Err(tr(
+            "选中的差异块未产生索引变更",
+            "The selected hunk makes no index change",
+        )
+        .into());
     }
 
     let blocks_count = crate::diff_apply::parse_diff_blocks(&confirmed.text).len();
@@ -287,7 +326,10 @@ pub fn apply_diff_block_to_index(
             repo.command(Some(&index))
                 .args(["hash-object", "-w", "--stdin"]),
             &updated_bytes,
-            "无法写入更新后的索引对象",
+            tr(
+                "无法写入更新后的索引对象",
+                "Could not write the updated index object",
+            ),
         )?;
         let new_oid = object_id(line(&oid_out)?)?;
         let mut entry_data = Vec::new();
@@ -296,14 +338,21 @@ pub fn apply_diff_block_to_index(
             repo.command(Some(&index))
                 .args(["update-index", "-z", "--index-info"]),
             &entry_data,
-            "无法更新所选差异块的索引项",
+            tr(
+                "无法更新所选差异块的索引项",
+                "Could not update the index entry for the selected hunk",
+            ),
         )?;
     }
 
     let after = repo.entries(Some(&index))?;
     check_changed_paths(&before, &after, [path.as_path()])?;
     if before == after {
-        return Err("选中的差异块未产生索引变更".into());
+        return Err(tr(
+            "选中的差异块未产生索引变更",
+            "The selected hunk makes no index change",
+        )
+        .into());
     }
     let current = repo.changes_for_file(None, &preview.file)?;
     repo.confirm_diff(worktree, None, &current, preview)?;
@@ -318,7 +367,7 @@ pub fn batch_stage_paths(
     paths: &[PathBuf],
 ) -> Result<usize, String> {
     if worktree != &snapshot.worktree {
-        return Err(STALE_CHECKOUT.into());
+        return Err(stale_checkout().into());
     }
     let targets: BTreeSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
     if targets.is_empty() {
@@ -363,7 +412,7 @@ pub fn batch_unstage_paths(
     paths: &[PathBuf],
 ) -> Result<usize, String> {
     if worktree != &snapshot.worktree {
-        return Err(STALE_CHECKOUT.into());
+        return Err(stale_checkout().into());
     }
     let targets: BTreeSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
     if targets.is_empty() {
@@ -405,14 +454,22 @@ pub fn add_to_gitignore(worktree: &WorktreeTarget, paths: &[PathBuf]) -> Result<
     let mut patterns: Vec<String> = Vec::new();
     for path in paths {
         if !is_worktree_path(path) {
-            return Err("路径必须位于当前仓库工作树内".into());
+            return Err(tr(
+                "路径必须位于当前仓库工作树内",
+                "The path must be inside the current repository worktree",
+            )
+            .into());
         }
         if path
             .components()
             .next()
             .is_some_and(|c| c.as_os_str() == ".git")
         {
-            return Err("不允许将 .git 目录添加到 .gitignore".into());
+            return Err(tr(
+                "不允许将 .git 目录添加到 .gitignore",
+                "The .git directory cannot be added to .gitignore",
+            )
+            .into());
         }
         let normalized = path
             .to_string_lossy()
@@ -433,18 +490,33 @@ pub fn add_to_gitignore(worktree: &WorktreeTarget, paths: &[PathBuf]) -> Result<
     if let Ok(meta) = fs::symlink_metadata(&ignore_path)
         && meta.file_type().is_symlink()
     {
-        let root_real =
-            fs::canonicalize(&worktree.root).map_err(|e| format!("无法解析工作树根目录（{e}）"))?;
+        let root_real = fs::canonicalize(&worktree.root).map_err(|e| {
+            if is_zh() {
+                format!("无法解析工作树根目录（{e}）")
+            } else {
+                format!("Could not resolve the worktree root ({e})")
+            }
+        })?;
         let target_real = fs::canonicalize(&ignore_path)
-            .map_err(|_| "不允许写入指向仓库外或悬空的 .gitignore 符号链接".to_owned())?;
+            .map_err(|_| tr("不允许写入指向仓库外或悬空的 .gitignore 符号链接", "Writing to a .gitignore symlink that points outside the repository or is dangling is not allowed").to_owned())?;
         if !target_real.starts_with(&root_real) {
-            return Err("不允许写入指向仓库外部的 .gitignore 符号链接".into());
+            return Err(tr(
+                "不允许写入指向仓库外部的 .gitignore 符号链接",
+                "Writing to a .gitignore symlink that points outside the repository is not allowed",
+            )
+            .into());
         }
     }
     let existing = match fs::read_to_string(&ignore_path) {
         Ok(content) => content,
         Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("无法读取 .gitignore（{err}）")),
+        Err(err) => {
+            return Err(if is_zh() {
+                format!("无法读取 .gitignore（{err}）")
+            } else {
+                format!("Could not read .gitignore ({err})")
+            });
+        }
     };
     let existing_lines: BTreeSet<&str> = existing.lines().map(str::trim).collect();
     let new_entries: Vec<&str> = patterns
@@ -463,7 +535,13 @@ pub fn add_to_gitignore(worktree: &WorktreeTarget, paths: &[PathBuf]) -> Result<
         updated.push_str(entry);
         updated.push('\n');
     }
-    fs::write(&ignore_path, updated).map_err(|e| format!("无法写入 .gitignore（{e}）"))?;
+    fs::write(&ignore_path, updated).map_err(|e| {
+        if is_zh() {
+            format!("无法写入 .gitignore（{e}）")
+        } else {
+            format!("Could not write .gitignore ({e})")
+        }
+    })?;
     Ok(new_entries.len())
 }
 
@@ -499,7 +577,7 @@ impl<'a> Repo<'a> {
 
     fn verify_identity(&self, identity: &RepoIdentity) -> Result<(), String> {
         if &self.identity != identity {
-            return Err(STALE_CHECKOUT.into());
+            return Err(stale_checkout().into());
         }
         Ok(())
     }
@@ -518,7 +596,10 @@ impl<'a> Repo<'a> {
         match output.status.code() {
             Some(0) => Ok(Some(os_bytes(line(&output.stdout)?)?)),
             Some(1) => Ok(None),
-            _ => Err(command_error("无法读取当前分支", &output)),
+            _ => Err(command_error(
+                tr("无法读取当前分支", "Could not read the current branch"),
+                &output,
+            )),
         }
     }
 
@@ -531,7 +612,12 @@ impl<'a> Repo<'a> {
         let oid = match output.status.code() {
             Some(0) => Some(object_id(line(&output.stdout)?)?),
             Some(1) if branch_ref.is_some() => None,
-            _ => return Err(command_error("无法读取当前提交", &output)),
+            _ => {
+                return Err(command_error(
+                    tr("无法读取当前提交", "Could not read the current commit"),
+                    &output,
+                ));
+            }
         };
         Ok(ChangesHead { branch_ref, oid })
     }
@@ -555,7 +641,11 @@ impl<'a> Repo<'a> {
         file: &FileChange,
     ) -> Result<ChangesSnapshot, String> {
         if file.paths().any(|path| !is_worktree_path(path)) {
-            return Err("Git 返回了工作树外的路径".into());
+            return Err(tr(
+                "Git 返回了工作树外的路径",
+                "Git returned a path outside the worktree",
+            )
+            .into());
         }
         if matches!(
             file.kind,
@@ -599,7 +689,10 @@ impl<'a> Repo<'a> {
                 })
                 .arg("--")
                 .args(paths),
-            "无法读取暂存区和工作区状态",
+            tr(
+                "无法读取暂存区和工作区状态",
+                "Could not read the index and worktree status",
+            ),
         )?;
         parse_status(self, &data)
     }
@@ -613,7 +706,7 @@ impl<'a> Repo<'a> {
         full_context: bool,
     ) -> Result<ChangeDiff, String> {
         if !snapshot.files(side).contains(file) {
-            return Err(STALE_DIFF.into());
+            return Err(stale_diff().into());
         }
         let mut command = self.command(index);
         patch::diff_args_with_context(&mut command, full_context);
@@ -687,14 +780,14 @@ impl<'a> Repo<'a> {
         shown: &ChangeDiff,
     ) -> Result<ChangeDiff, String> {
         if worktree != &shown.worktree {
-            return Err(STALE_CHECKOUT.into());
+            return Err(stale_checkout().into());
         }
         self.verify_identity(&shown.identity)?;
         check_head(&shown.head, &snapshot.head)?;
         let current =
             self.diff_with_context(index, snapshot, shown.side, &shown.file, shown.full_context)?;
         if current != *shown {
-            return Err(STALE_DIFF.into());
+            return Err(stale_diff().into());
         }
         Ok(current)
     }
@@ -703,12 +796,22 @@ impl<'a> Repo<'a> {
         tempfile::Builder::new()
             .prefix("githalo-")
             .tempdir_in(&self.identity.git_dir)
-            .map_err(|error| format!("无法创建临时索引目录（{error}）"))
+            .map_err(|error| {
+                if is_zh() {
+                    format!("无法创建临时索引目录（{error}）")
+                } else {
+                    format!("Could not create a temporary index directory ({error})")
+                }
+            })
     }
 
     fn copy_index(&self, dest: &Path) -> Result<(), String> {
         match fs::symlink_metadata(&self.index) {
-            Ok(meta) if !meta.is_file() => Err("Git 索引不是普通文件".into()),
+            Ok(meta) if !meta.is_file() => Err(tr(
+                "Git 索引不是普通文件",
+                "The Git index is not a regular file",
+            )
+            .into()),
             Ok(_) => copy_index_file(&self.index, dest),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(io_error(error)),
@@ -723,7 +826,14 @@ impl<'a> Repo<'a> {
             .write(true)
             .create_new(true)
             .open(&path)
-            .map_err(|error| format!("无法锁定暂存区 {}（{error}）", path.display()))?;
+            .map_err(|error| {
+                let path = path.display();
+                if is_zh() {
+                    format!("无法锁定暂存区 {path}（{error}）")
+                } else {
+                    format!("Could not lock the index {path} ({error})")
+                }
+            })?;
         Ok(IndexLock {
             path: Some(path),
             file,
@@ -734,7 +844,7 @@ impl<'a> Repo<'a> {
     fn entries(&self, index: Index<'_>) -> Result<Entries, String> {
         let data = checked(
             self.command(index).args(["ls-files", "--stage", "-z"]),
-            "无法读取索引记录",
+            tr("无法读取索引记录", "Could not read the index entries"),
         )?;
         let mut entries = parse_entries(&data, false)?;
         // Intent-to-add entries carry the empty-blob ID in ls-files, even
@@ -757,7 +867,10 @@ impl<'a> Repo<'a> {
                     empty_tree,
                     "--",
                 ]),
-                "无法读取索引中的待添加文件",
+                tr(
+                    "无法读取索引中的待添加文件",
+                    "Could not read the files to add from the index",
+                ),
             )?;
             let visible = nul_records(&visible)?
                 .map(path_bytes)
@@ -781,7 +894,10 @@ impl<'a> Repo<'a> {
             self.command(None)
                 .args(["ls-tree", "-r", "-z", tree, "--"])
                 .args(paths),
-            "无法读取提交中的文件",
+            tr(
+                "无法读取提交中的文件",
+                "Could not read the files in the commit",
+            ),
         )?;
         parse_entries(&data, true)
     }
@@ -826,17 +942,26 @@ impl<'a> Repo<'a> {
             self.command(Some(index))
                 .args(["update-index", "-z", "--index-info"]),
             &data,
-            "无法更新所选索引项",
+            tr(
+                "无法更新所选索引项",
+                "Could not update the selected index entries",
+            ),
         )?;
         if self.entries(Some(index))? != expected {
-            return Err("所选路径与其他索引项冲突，请重新选择文件".into());
+            return Err(tr(
+                "所选路径与其他索引项冲突，请重新选择文件",
+                "The selected path conflicts with other index entries. Select the files again",
+            )
+            .into());
         }
         Ok(())
     }
 
     fn stage_file(&self, index: &Path, file: &FileChange) -> Result<(), String> {
         match file.kind {
-            ChangeKind::Conflicted(_) => return Err("请先解决文件冲突".into()),
+            ChangeKind::Conflicted(_) => {
+                return Err(tr("请先解决文件冲突", "Resolve the file conflict first").into());
+            }
             ChangeKind::Deleted => {
                 return self.set_paths(index, &Entries::new(), &file.operation_paths().collect());
             }
@@ -846,7 +971,7 @@ impl<'a> Repo<'a> {
             self.command(Some(index))
                 .args(["add", "-A", "--"])
                 .args(file.operation_paths()),
-            "无法暂存所选文件",
+            tr("无法暂存所选文件", "Could not stage the selected files"),
         )?;
         Ok(())
     }
@@ -859,11 +984,17 @@ impl<'a> Repo<'a> {
         reverse: bool,
     ) -> Result<(), String> {
         let source = self.entries(Some(index))?;
-        let entry = single_entry(&source, &diff.file.path).ok_or("所选变更块缺少对应的索引文件")?;
+        let entry = single_entry(&source, &diff.file.path).ok_or(tr(
+            "所选变更块缺少对应的索引文件",
+            "The selected hunk has no matching index file",
+        ))?;
         let contents = checked(
             self.command(Some(index))
                 .args(["cat-file", "blob", &entry.oid]),
-            "无法读取变更块的基准文件",
+            tr(
+                "无法读取变更块的基准文件",
+                "Could not read the base file of the hunk",
+            ),
         )?;
         let (patch, expected) = diff.patch.select(&diff.hunks, ids, &contents, reverse)?;
         let mut command = self.command(Some(index));
@@ -877,17 +1008,30 @@ impl<'a> Repo<'a> {
         if reverse {
             command.arg("--reverse");
         }
-        checked_input(command.arg("--"), &patch, "无法应用所选变更块")?;
+        checked_input(
+            command.arg("--"),
+            &patch,
+            tr("无法应用所选变更块", "Could not apply the selected hunk"),
+        )?;
         let result = self.entries(Some(index))?;
-        let result_entry =
-            single_entry(&result, &diff.file.path).ok_or("应用变更块后索引文件缺失")?;
+        let result_entry = single_entry(&result, &diff.file.path).ok_or(tr(
+            "应用变更块后索引文件缺失",
+            "The index file is missing after applying the hunk",
+        ))?;
         let actual = checked(
             self.command(Some(index))
                 .args(["cat-file", "blob", &result_entry.oid]),
-            "无法读取应用变更块后的文件",
+            tr(
+                "无法读取应用变更块后的文件",
+                "Could not read the file after applying the hunk",
+            ),
         )?;
         if actual != expected || result_entry.mode != entry.mode {
-            return Err("变更块无法在预览中的原始位置安全应用".into());
+            return Err(tr(
+                "变更块无法在预览中的原始位置安全应用",
+                "The hunk cannot be applied safely at its original position in the preview",
+            )
+            .into());
         }
         check_changed_paths(&source, &result, [&*diff.file.path])
     }
@@ -895,7 +1039,7 @@ impl<'a> Repo<'a> {
 
 fn check_head(expected: &ChangesHead, actual: &ChangesHead) -> Result<(), String> {
     if expected != actual {
-        return Err(STALE_CHECKOUT.into());
+        return Err(stale_checkout().into());
     }
     Ok(())
 }
@@ -933,7 +1077,11 @@ fn parse_status(repo: &Repo<'_>, data: &[u8]) -> Result<ChangesSnapshot, String>
         } else if record.starts_with(b"u ") {
             let parts: Vec<_> = record.splitn(11, |&byte| byte == b' ').collect();
             let [_, code, _, _, _, _, _, _, _, _, path] = parts.as_slice() else {
-                return Err("Git 返回了不完整的冲突状态".into());
+                return Err(tr(
+                    "Git 返回了不完整的冲突状态",
+                    "Git returned an incomplete conflict status",
+                )
+                .into());
             };
             let file = FileChange {
                 path: path_bytes(path)?,
@@ -951,16 +1099,28 @@ fn parse_status(repo: &Repo<'_>, data: &[u8]) -> Result<ChangesSnapshot, String>
                 .splitn(if rename { 10 } else { 9 }, |&byte| byte == b' ')
                 .collect();
             let [_, codes, _, _, mode, _, _, blob, tail @ ..] = parts.as_slice() else {
-                return Err("Git 返回了不完整的文件状态".into());
+                return Err(tr(
+                    "Git 返回了不完整的文件状态",
+                    "Git returned an incomplete file status",
+                )
+                .into());
             };
             let [x, y] = *codes else {
-                return Err("Git 返回了无效的文件状态".into());
+                return Err(tr(
+                    "Git 返回了无效的文件状态",
+                    "Git returned an invalid file status",
+                )
+                .into());
             };
-            let file_path = path_bytes(tail.last().ok_or("Git 返回的文件路径缺失")?)?;
+            let file_path = path_bytes(
+                tail.last()
+                    .ok_or(tr("Git 返回的文件路径缺失", "Git returned no file path"))?,
+            )?;
             let previous = if rename {
-                Some(path_bytes(
-                    records.next().ok_or("Git 返回的重命名源路径缺失")?,
-                )?)
+                Some(path_bytes(records.next().ok_or(tr(
+                    "Git 返回的重命名源路径缺失",
+                    "Git returned no rename source path",
+                ))?)?)
             } else {
                 None
             };
@@ -973,10 +1133,19 @@ fn parse_status(repo: &Repo<'_>, data: &[u8]) -> Result<ChangesSnapshot, String>
                     b'R' => ChangeKind::Renamed,
                     b'C' => ChangeKind::Copied,
                     b'T' => ChangeKind::TypeChanged,
-                    _ => return Err("Git 返回了未知的文件状态".into()),
+                    _ => {
+                        return Err(tr(
+                            "Git 返回了未知的文件状态",
+                            "Git returned an unknown file status",
+                        )
+                        .into());
+                    }
                 };
                 let previous_path = if matches!(kind, ChangeKind::Renamed | ChangeKind::Copied) {
-                    Some(previous.clone().ok_or("Git 返回的重命名源路径缺失")?)
+                    Some(previous.clone().ok_or(tr(
+                        "Git 返回的重命名源路径缺失",
+                        "Git returned no rename source path",
+                    ))?)
                 } else {
                     None
                 };
@@ -1003,22 +1172,32 @@ fn parse_status(repo: &Repo<'_>, data: &[u8]) -> Result<ChangesSnapshot, String>
                 unstaged.push(file);
             }
         } else {
-            return Err("Git 返回了未知的状态记录".into());
+            return Err(tr(
+                "Git 返回了未知的状态记录",
+                "Git returned an unknown status record",
+            )
+            .into());
         }
     }
-    let branch = branch.ok_or("Git 状态缺少当前分支")?;
+    let branch = branch.ok_or(tr(
+        "Git 状态缺少当前分支",
+        "The Git status has no current branch",
+    ))?;
     let branch_ref = repo.symbolic_head()?;
     let short_ref = branch_ref
         .as_ref()
         .and_then(|name| name.as_encoded_bytes().strip_prefix(b"refs/heads/"));
     if short_ref.unwrap_or(b"(detached)") != branch {
-        return Err(STALE_CHECKOUT.into());
+        return Err(stale_checkout().into());
     }
     Ok(ChangesSnapshot {
         worktree: repo.worktree.clone(),
         head: ChangesHead {
             branch_ref,
-            oid: oid.ok_or("Git 状态缺少当前提交")?,
+            oid: oid.ok_or(tr(
+                "Git 状态缺少当前提交",
+                "The Git status has no current commit",
+            ))?,
         },
         staged,
         unstaged,
@@ -1065,17 +1244,28 @@ fn single_entry<'a>(entries: &'a Entries, path: &Path) -> Option<&'a Entry> {
 fn parse_entries(bytes: &[u8], tree: bool) -> Result<Entries, String> {
     let mut entries = Entries::new();
     for record in nul_records(bytes)? {
-        let (info, path) = split_byte(record, b'\t').ok_or("Git 索引项路径缺失")?;
+        let (info, path) = split_byte(record, b'\t')
+            .ok_or(tr("Git 索引项路径缺失", "A Git index entry has no path"))?;
         let fields: Vec<_> = info.split(|&byte| byte == b' ').collect();
         let [mode, second, third] = fields.as_slice() else {
-            return Err("Git 索引项格式无效".into());
+            return Err(tr(
+                "Git 索引项格式无效",
+                "A Git index entry has an invalid format",
+            )
+            .into());
         };
         let (oid, stage) = if tree {
             (*third, 0)
         } else {
             let stage = match *third {
                 [value @ b'0'..=b'3'] => value - b'0',
-                _ => return Err("Git 索引项阶段无效".into()),
+                _ => {
+                    return Err(tr(
+                        "Git 索引项阶段无效",
+                        "A Git index entry has an invalid stage",
+                    )
+                    .into());
+                }
             };
             (*second, stage)
         };
@@ -1103,10 +1293,14 @@ fn check_changed_paths<'a>(
     let paths: BTreeSet<_> = paths.into_iter().collect();
     for path in before.keys().chain(after.keys()) {
         if !paths.contains(path.as_path()) && before.get(path) != after.get(path) {
-            return Err(format!(
-                "操作还会修改未选中的路径 {}，请调整选择",
-                path.display()
-            ));
+            let path = path.display();
+            return Err(if is_zh() {
+                format!("操作还会修改未选中的路径 {path}，请调整选择")
+            } else {
+                format!(
+                    "The operation would also change the unselected path {path}. Adjust the selection"
+                )
+            });
         }
     }
     Ok(())
@@ -1165,7 +1359,7 @@ impl IndexLock<'_> {
     fn publish(mut self) -> Result<(), String> {
         let path = self.path.as_ref().expect("held lock");
         if !self.owns(path) {
-            return Err("Git 索引锁已变更".into());
+            return Err(tr("Git 索引锁已变更", "The Git index lock changed").into());
         }
         fs::rename(path, self.index).map_err(io_error)?;
         self.path = None;
@@ -1220,9 +1414,10 @@ fn nul_records(bytes: &[u8]) -> Result<impl Iterator<Item = &[u8]>, String> {
     let body = if bytes.is_empty() {
         bytes
     } else {
-        bytes
-            .strip_suffix(b"\0")
-            .ok_or("Git 返回了不完整的状态记录")?
+        bytes.strip_suffix(b"\0").ok_or(tr(
+            "Git 返回了不完整的状态记录",
+            "Git returned an incomplete status record",
+        ))?
     };
     Ok(body
         .split(|&byte| byte == 0)
@@ -1232,7 +1427,11 @@ fn nul_records(bytes: &[u8]) -> Result<impl Iterator<Item = &[u8]>, String> {
 fn path_bytes(bytes: &[u8]) -> Result<PathBuf, String> {
     let path = PathBuf::from(os_bytes(bytes)?);
     if !is_worktree_path(&path) {
-        return Err("Git 返回了工作树外的路径".into());
+        return Err(tr(
+            "Git 返回了工作树外的路径",
+            "Git returned a path outside the worktree",
+        )
+        .into());
     }
     Ok(path)
 }
@@ -1250,7 +1449,13 @@ fn checked_input(command: &mut Command, input: &[u8], task: &str) -> Result<Vec<
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("无法运行 Git（{error}）"))?;
+        .map_err(|error| {
+            if is_zh() {
+                format!("无法运行 Git（{error}）")
+            } else {
+                format!("Could not run Git ({error})")
+            }
+        })?;
     let mut stdin = child.stdin.take().expect("piped Git stdin");
     let (write, output) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || stdin.write_all(input));
@@ -1276,7 +1481,11 @@ fn command_error(task: &str, output: &Output) -> String {
 }
 
 fn io_error(error: io::Error) -> String {
-    format!("无法访问 Git 暂存区（{error}）")
+    if is_zh() {
+        format!("无法访问 Git 暂存区（{error}）")
+    } else {
+        format!("Could not access the Git index ({error})")
+    }
 }
 
 #[cfg(test)]

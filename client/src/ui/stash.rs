@@ -394,7 +394,7 @@ impl DesktopView {
         div()
             .id("stash-entry-list")
             .role(Role::List)
-            .aria_label("Stash 条目")
+            .aria_label(tr("Stash 条目", "Stash entries"))
             .flex_1()
             .min_h_0()
             .child(
@@ -927,7 +927,7 @@ impl DesktopView {
         div()
             .id("stash-file-list")
             .role(Role::List)
-            .aria_label("Stash 变更文件")
+            .aria_label(tr("Stash 变更文件", "Stash changed files"))
             .flex_1()
             .min_h_0()
             .child(

@@ -5,7 +5,10 @@ use std::{
 };
 
 use super::{CheckoutIdentity, StashEntry};
-use crate::git::{checked, os_string};
+use crate::{
+    git::{checked, os_string},
+    i18n::{is_zh, tr},
+};
 
 // Native stash apply may replace an ignored file when a saved path becomes
 // tracked. Check only the paths this stash can write, including D/F obstructions.
@@ -31,7 +34,10 @@ pub(super) fn check(
                 tree,
                 "--",
             ]),
-            "无法核对 Stash 要恢复的文件",
+            tr(
+                "无法核对 Stash 要恢复的文件",
+                "Could not check the files the stash will restore",
+            ),
         )?;
         collect_existing(&identity.worktree.root, &names, &mut paths)?;
     }
@@ -45,7 +51,10 @@ pub(super) fn check(
                 &format!("{}^3", entry.oid),
                 "--",
             ]),
-            "无法核对 Stash 的未跟踪文件",
+            tr(
+                "无法核对 Stash 的未跟踪文件",
+                "Could not check the stash untracked files",
+            ),
         )?;
         collect_existing(&identity.worktree.root, &names, &mut paths)?;
     }
@@ -64,14 +73,23 @@ pub(super) fn check(
                     "--",
                 ])
                 .args(batch),
-            "无法检查工作树中已有的文件",
+            tr(
+                "无法检查工作树中已有的文件",
+                "Could not check the files already in the worktree",
+            ),
         )?;
         if let Some(path) = others.split(|&b| b == 0).find(|p| !p.is_empty()) {
-            return Err(format!(
-                "恢复可能覆盖已有的未跟踪或忽略文件 {:?}，请先移开该路径。原 Stash {} 已保留",
-                os_string(path)?,
-                &entry.oid[..12],
-            ));
+            let path = os_string(path)?;
+            let oid = &entry.oid[..12];
+            return Err(if is_zh() {
+                format!(
+                    "恢复可能覆盖已有的未跟踪或忽略文件 {path:?}，请先移开该路径。原 Stash {oid} 已保留"
+                )
+            } else {
+                format!(
+                    "Restoring could overwrite the existing untracked or ignored file {path:?}. Move it away first. The original stash {oid} was kept"
+                )
+            });
         }
     }
     Ok(())
@@ -97,14 +115,24 @@ pub(super) fn occupied_path(root: &Path, target: &Path) -> Result<Option<PathBuf
     let mut relative = PathBuf::new();
     while let Some(component) = components.next() {
         let Component::Normal(part) = component else {
-            return Err("Git 返回了无效的工作树路径".into());
+            return Err(tr(
+                "Git 返回了无效的工作树路径",
+                "Git returned an invalid worktree path",
+            )
+            .into());
         };
         relative.push(part);
         let path = root.join(&relative);
         let meta = match path.symlink_metadata() {
             Ok(meta) => meta,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("无法核对工作树路径 {relative:?}（{error}）")),
+            Err(error) => {
+                return Err(if is_zh() {
+                    format!("无法核对工作树路径 {relative:?}（{error}）")
+                } else {
+                    format!("Could not check the worktree path {relative:?} ({error})")
+                });
+            }
         };
         if !meta.is_dir() {
             return Ok(Some(relative));
@@ -113,7 +141,13 @@ pub(super) fn occupied_path(root: &Path, target: &Path) -> Result<Option<PathBuf
             let first = path
                 .read_dir()
                 .and_then(|mut it| it.next().transpose())
-                .map_err(|error| format!("无法核对工作树目录 {relative:?}（{error}）"))?;
+                .map_err(|error| {
+                    if is_zh() {
+                        format!("无法核对工作树目录 {relative:?}（{error}）")
+                    } else {
+                        format!("Could not check the worktree directory {relative:?} ({error})")
+                    }
+                })?;
             return Ok(first.map(|_| relative));
         }
     }

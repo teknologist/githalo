@@ -183,7 +183,14 @@ fn repo_has_blocking_issue(repo: &RepoRow) -> bool {
     };
     !matches!(
         issue,
-        "未设置上游" | "分离 HEAD" | "尚无提交" | "No upstream" | "Detached HEAD" | "No commits"
+        "未设置上游"
+            | "分离 HEAD"
+            | "尚无提交"
+            | "No upstream"
+            | "No upstream set"
+            | "Detached HEAD"
+            | "No commits"
+            | "No commits yet"
     )
 }
 
@@ -1048,12 +1055,26 @@ impl DesktopView {
         let worktree_tip = (counts.worktree_linked > 0).then(|| {
             if is_zh() {
                 if counts.worktree_prunable > 0 {
-                    format!(
-                        "当前仓库有 {} 个关联工作树（{} 条已失效待清理）",
-                        counts.worktree_linked, counts.worktree_prunable
-                    )
+                    if is_zh() {
+                        format!(
+                            "当前仓库有 {} 个关联工作树（{} 条已失效待清理）",
+                            counts.worktree_linked, counts.worktree_prunable
+                        )
+                    } else {
+                        format!(
+                            "This repository has {} linked worktrees ({} stale, need cleanup)",
+                            counts.worktree_linked, counts.worktree_prunable
+                        )
+                    }
                 } else {
-                    format!("当前仓库有 {} 个关联工作树", counts.worktree_linked)
+                    if is_zh() {
+                        format!("当前仓库有 {} 个关联工作树", counts.worktree_linked)
+                    } else {
+                        format!(
+                            "This repository has {} linked worktrees",
+                            counts.worktree_linked
+                        )
+                    }
                 }
             } else if counts.worktree_prunable > 0 {
                 format!(
@@ -2135,7 +2156,11 @@ impl DesktopView {
         };
         if uncertain > 0 {
             if is_zh() {
-                summary.push_str(&format!(" · {uncertain} 个待确认"));
+                summary.push_str(&if is_zh() {
+                    format!(" · {uncertain} 个待确认")
+                } else {
+                    format!(" · {uncertain} to confirm")
+                });
             } else {
                 summary.push_str(&format!(" · {uncertain} pending"));
             }
@@ -2911,7 +2936,13 @@ impl DesktopView {
             match active.kind {
                 githalo::workspace::WriteKind::Pull => {
                     let text = match active.percent {
-                        Some(p) if is_zh() => format!("拉取 {p}%"),
+                        Some(p) if is_zh() => {
+                            if is_zh() {
+                                format!("拉取 {p}%")
+                            } else {
+                                format!("Pull {p}%")
+                            }
+                        }
                         Some(p) => format!("Pull {p}%"),
                         None => tr("拉取中…", "Pulling…").to_owned(),
                     };
@@ -2919,7 +2950,13 @@ impl DesktopView {
                 }
                 githalo::workspace::WriteKind::Push => {
                     let text = match active.percent {
-                        Some(p) if is_zh() => format!("推送 {p}%"),
+                        Some(p) if is_zh() => {
+                            if is_zh() {
+                                format!("推送 {p}%")
+                            } else {
+                                format!("Push {p}%")
+                            }
+                        }
                         Some(p) => format!("Push {p}%"),
                         None => tr("推送中…", "Pushing…").to_owned(),
                     };

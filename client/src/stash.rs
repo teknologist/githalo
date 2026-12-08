@@ -10,6 +10,7 @@ use std::{
 
 use crate::{
     git::{self, WorktreeIdentity, checked, failure, line_content, object_id, os_string, run},
+    i18n::{is_zh, tr},
     staging::ChangesHead,
     worktree::WorktreeTarget,
 };
@@ -23,9 +24,27 @@ pub use content::{StashFile, StashPart, diff, diff_with_context, files};
 pub use save::save_stash;
 
 const STASH_REF: &str = "refs/stash";
-const STALE_WORKTREE: &str = "工作树、当前分支或 HEAD 已变更，请刷新 Stash 列表";
-const STALE_ENTRY: &str = "所选 Stash 已移除或重新存入，请刷新列表后选择";
-const AMBIGUOUS_ENTRY: &str = "Stash 列表中有重复的对象 ID，无法确认所选条目";
+
+fn stale_worktree() -> &'static str {
+    tr(
+        "工作树、当前分支或 HEAD 已变更，请刷新 Stash 列表",
+        "The worktree, current branch or HEAD changed. Refresh the stash list",
+    )
+}
+
+fn stale_entry() -> &'static str {
+    tr(
+        "所选 Stash 已移除或重新存入，请刷新列表后选择",
+        "The selected stash was removed or re-saved. Refresh the list and select it again",
+    )
+}
+
+fn ambiguous_entry() -> &'static str {
+    tr(
+        "Stash 列表中有重复的对象 ID，无法确认所选条目",
+        "The stash list has duplicate object IDs, so the selected entry cannot be confirmed",
+    )
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StashSnapshot {
@@ -77,7 +96,11 @@ impl StashEntry {
         if &self.identity.worktree != target
             || self.identity.as_ref() != &CheckoutIdentity::read(target)?
         {
-            return Err("所选 Stash 归属的工作树或路径已变更".into());
+            return Err(tr(
+                "所选 Stash 归属的工作树或路径已变更",
+                "The worktree or path of the selected stash changed",
+            )
+            .into());
         }
         Ok(())
     }
@@ -137,21 +160,35 @@ pub fn restore_stash(
     let identity = &snapshot.identity;
     let entries = read_entries(identity)?;
     if !entries.iter().any(|item| item.same_log_entry(entry)) {
-        return Err(STALE_ENTRY.into());
+        return Err(stale_entry().into());
     }
     if !matches!(entry.parent_count, 2 | 3) {
-        return Err("所选 Git 对象缺少 Stash 的父提交，无法恢复".into());
+        return Err(tr(
+            "所选 Git 对象缺少 Stash 的父提交，无法恢复",
+            "The selected Git object lacks the parent commits of a stash, so it cannot be restored",
+        )
+        .into());
     }
     if !matches!(mode, StashRestoreMode::Apply { .. }) {
         find_entry(&snapshot.entries, entry)
             .and_then(|_| find_entry(&entries, entry))
             .and_then(|_| removal::preflight(identity, &entries))
-            .map_err(|error| format!("{error}。可以选择「应用」以保留条目"))?;
+            .map_err(|error| {
+                if is_zh() {
+                    format!("{error}。可以选择「应用」以保留条目")
+                } else {
+                    format!("{error}. You can choose Apply to keep the entry")
+                }
+            })?;
     }
     if !conflicts(identity)?.is_empty() {
         return Err(with_conflicts(
             identity,
-            "当前工作树已有冲突，请先处理冲突再恢复 Stash".into(),
+            tr(
+                "当前工作树已有冲突，请先处理冲突再恢复 Stash",
+                "The worktree already has conflicts. Resolve them before restoring a stash",
+            )
+            .into(),
         ));
     }
     match mode {
@@ -161,8 +198,16 @@ pub fn restore_stash(
         }
         StashRestoreMode::Pop { restore_index } => {
             apply_stash(identity, &snapshot.head, entry, *restore_index)?;
-            removal::remove(identity, &snapshot.head, entry)
-                .map_err(|error| format!("Stash {} 已应用。移除条目失败，{error}", entry.oid))?;
+            removal::remove(identity, &snapshot.head, entry).map_err(|error| {
+                if is_zh() {
+                    format!("Stash {} 已应用。移除条目失败，{error}", entry.oid)
+                } else {
+                    format!(
+                        "Stash {} was applied. Removing the entry failed: {error}",
+                        entry.oid
+                    )
+                }
+            })?;
             Ok(StashRestoreOutcome::Popped)
         }
         StashRestoreMode::Branch { name } => {
@@ -198,9 +243,16 @@ fn apply_stash(
     if !output.status.success() {
         return Err(apply_failure(identity, entry, &output));
     }
-    identity
-        .verify_head(head)
-        .map_err(|error| format!("Git 已应用 Stash {}。{error}，请检查实际工作树", entry.oid))
+    identity.verify_head(head).map_err(|error| {
+        if is_zh() {
+            format!("Git 已应用 Stash {}。{error}，请检查实际工作树", entry.oid)
+        } else {
+            format!(
+                "Git applied stash {}. {error}. Check the actual worktree",
+                entry.oid
+            )
+        }
+    })
 }
 
 fn restore_branch(
@@ -210,16 +262,16 @@ fn restore_branch(
 ) -> Result<StashRestoreOutcome, String> {
     let identity = &snapshot.identity;
     if name.starts_with('-') || name == "@" {
-        return Err("请输入有效的新分支名".into());
+        return Err(tr("请输入有效的新分支名", "Enter a valid new branch name").into());
     }
     let checked_name = checked(
         identity
             .command()
             .args(["check-ref-format", "--branch", name]),
-        "无效的分支名",
+        tr("无效的分支名", "Invalid branch name"),
     )?;
     if line_content(&checked_name)? != name.as_bytes() {
-        return Err("请输入有效的新分支名".into());
+        return Err(tr("请输入有效的新分支名", "Enter a valid new branch name").into());
     }
     identity.verify_head(&snapshot.head)?;
     let expected = ChangesHead {
@@ -238,30 +290,64 @@ fn restore_branch(
         &entry.base_oid,
     ]))?;
     if !output.status.success() {
-        let message = operation_failure("无法从 Stash 基线切换到新分支", &output);
+        let message = operation_failure(
+            tr(
+                "无法从 Stash 基线切换到新分支",
+                "Could not switch to a new branch from the stash base",
+            ),
+            &output,
+        );
         if identity.verify_head(&expected).is_ok() {
-            return Err(format!(
-                "已创建并切换到分支 {name}，Git 随后报告错误。{message}。本次操作保留原 Stash"
-            ));
+            return Err(if is_zh() {
+                format!(
+                    "已创建并切换到分支 {name}，Git 随后报告错误。{message}。本次操作保留原 Stash"
+                )
+            } else {
+                format!(
+                    "Created and switched to branch {name}, but Git then reported an error. {message}. The original stash was kept"
+                )
+            });
         }
         return Err(message);
     }
-    let prefix = || format!("已创建并切换到分支 {name}");
+    let prefix = || {
+        if is_zh() {
+            format!("已创建并切换到分支 {name}")
+        } else {
+            format!("Created and switched to branch {name}")
+        }
+    };
     find_entry(
-        &read_entries(identity).map_err(|error| format!("{}。{error}", prefix()))?,
+        &read_entries(identity).map_err(|error| join_sentence(&prefix(), &error))?,
         entry,
     )
-    .map_err(|error| format!("{}。{error}", prefix()))?;
+    .map_err(|error| join_sentence(&prefix(), &error))?;
     apply_stash(identity, &expected, entry, true)
         .map_err(|error| format!("{error}\n{}", prefix()))?;
     removal::remove(identity, &expected, entry).map_err(|error| {
-        format!(
-            "{}，并恢复 Stash {}。移除条目失败，{error}",
-            prefix(),
-            entry.oid
-        )
+        if is_zh() {
+            format!(
+                "{}，并恢复 Stash {}。移除条目失败，{error}",
+                prefix(),
+                entry.oid
+            )
+        } else {
+            format!(
+                "{}, and restored stash {}. Removing the entry failed: {error}",
+                prefix(),
+                entry.oid
+            )
+        }
     })?;
     Ok(StashRestoreOutcome::Branched { name: name.into() })
+}
+
+fn join_sentence(head: &str, tail: &str) -> String {
+    if is_zh() {
+        format!("{head}。{tail}")
+    } else {
+        format!("{head}. {tail}")
+    }
 }
 
 fn conflicts(identity: &CheckoutIdentity) -> Result<BTreeSet<OsString>, String> {
@@ -269,13 +355,19 @@ fn conflicts(identity: &CheckoutIdentity) -> Result<BTreeSet<OsString>, String> 
         identity
             .command()
             .args(["ls-files", "--unmerged", "-z", "--"]),
-        "无法检查工作树冲突",
+        tr(
+            "无法检查工作树冲突",
+            "Could not check the worktree for conflicts",
+        ),
     )?;
     output
         .split(|&byte| byte == 0)
         .filter(|row| !row.is_empty())
         .map(|row| {
-            let (_, path) = git::split_at_byte(row, b'\t').ok_or("Git 返回了无效的冲突路径")?;
+            let (_, path) = git::split_at_byte(row, b'\t').ok_or(tr(
+                "Git 返回了无效的冲突路径",
+                "Git returned an invalid conflict path",
+            ))?;
             os_string(path)
         })
         .collect()
@@ -285,7 +377,11 @@ fn with_conflicts(identity: &CheckoutIdentity, message: String) -> String {
     match conflicts(identity) {
         Ok(paths) if !paths.is_empty() => {
             let paths: Vec<_> = paths.iter().map(|path| format!("{path:?}")).collect();
-            format!("{message}。冲突文件 {}", paths.join("、"))
+            if is_zh() {
+                format!("{message}。冲突文件 {}", paths.join("、"))
+            } else {
+                format!("{message}. Conflicting files: {}", paths.join(", "))
+            }
         }
         _ => message,
     }
@@ -299,21 +395,36 @@ fn apply_failure(identity: &Arc<CheckoutIdentity>, entry: &StashEntry, output: &
                 .iter()
                 .any(|candidate| candidate.same_log_entry(entry)) =>
         {
-            "已保留"
+            tr("已保留", "was kept")
         }
-        Ok(_) => "已不在列表中",
-        Err(_) => "的留存状态待确认",
+        Ok(_) => tr("已不在列表中", "is no longer in the list"),
+        Err(_) => tr("的留存状态待确认", "could not be confirmed"),
     };
-    let retention = format!("原 Stash {short_oid} {stash_state}");
-    let details = operation_failure("Git 应用失败", output);
+    let retention = if is_zh() {
+        format!("原 Stash {short_oid} {stash_state}")
+    } else {
+        format!("Original stash {short_oid} {stash_state}")
+    };
+    let details = operation_failure(tr("Git 应用失败", "Git apply failed"), output);
     let heading = match conflicts(identity) {
         Ok(paths) if !paths.is_empty() => {
             let paths: Vec<_> = paths.iter().map(|path| format!("{path:?}")).collect();
-            format!("恢复有冲突，{retention} · 冲突文件 {}", paths.join("、"))
+            if is_zh() {
+                format!("恢复有冲突，{retention} · 冲突文件 {}", paths.join("、"))
+            } else {
+                format!(
+                    "Restore has conflicts. {retention} · Conflicting files: {}",
+                    paths.join(", ")
+                )
+            }
         }
         _ => {
             let git_headline = String::from_utf8_lossy(&output.stderr);
-            let git_headline = git_headline.trim().lines().next().unwrap_or("Git 应用失败");
+            let git_headline = git_headline
+                .trim()
+                .lines()
+                .next()
+                .unwrap_or(tr("Git 应用失败", "Git apply failed"));
             format!("{git_headline} · {retention}")
         }
     };
@@ -325,7 +436,11 @@ fn operation_failure(task: &str, output: &Output) -> String {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stdout = stdout.trim();
         if !stdout.is_empty() {
-            return format!("{task}（{stdout}）");
+            return if is_zh() {
+                format!("{task}（{stdout}）")
+            } else {
+                format!("{task} ({stdout})")
+            };
         }
     }
     failure(task, output)
@@ -338,8 +453,15 @@ fn ensure_direct_stash(identity: &CheckoutIdentity) -> Result<(), String> {
             .args(["symbolic-ref", "--quiet", "--no-recurse", STASH_REF]))?;
     match output.status.code() {
         Some(1) => Ok(()),
-        Some(0) => Err("Git 的 refs/stash 是符号引用，无法安全修改 Stash 列表".into()),
-        _ => Err(failure("无法核对 Stash 引用", &output)),
+        Some(0) => Err(tr(
+            "Git 的 refs/stash 是符号引用，无法安全修改 Stash 列表",
+            "The Git refs/stash is a symbolic ref, so the stash list cannot be changed safely",
+        )
+        .into()),
+        _ => Err(failure(
+            tr("无法核对 Stash 引用", "Could not verify the stash ref"),
+            &output,
+        )),
     }
 }
 
@@ -358,9 +480,13 @@ impl CheckoutIdentity {
         #[cfg(unix)]
         let common_filesystem_id = {
             use std::os::unix::fs::MetadataExt;
-            let stat = common_dir
-                .metadata()
-                .map_err(|e| format!("无法辨识 Git 公共目录（{e}）"))?;
+            let stat = common_dir.metadata().map_err(|e| {
+                if is_zh() {
+                    format!("无法辨识 Git 公共目录（{e}）")
+                } else {
+                    format!("Could not identify the Git common directory ({e})")
+                }
+            })?;
             (stat.dev(), stat.ino())
         };
         Ok(Self {
@@ -391,7 +517,12 @@ impl CheckoutIdentity {
         let branch_ref = match head.status.code() {
             Some(0) => Some(os_string(line_content(&head.stdout)?)?),
             Some(1) => None,
-            _ => return Err(failure("无法读取当前分支", &head)),
+            _ => {
+                return Err(failure(
+                    tr("无法读取当前分支", "Could not read the current branch"),
+                    &head,
+                ));
+            }
         };
         let oid = run(self
             .command()
@@ -399,14 +530,19 @@ impl CheckoutIdentity {
         let oid = match oid.status.code() {
             Some(0) => Some(object_id(line_content(&oid.stdout)?)?),
             Some(1) if branch_ref.is_some() => None,
-            _ => return Err(failure("无法读取当前提交", &oid)),
+            _ => {
+                return Err(failure(
+                    tr("无法读取当前提交", "Could not read the current commit"),
+                    &oid,
+                ));
+            }
         };
         Ok(ChangesHead { branch_ref, oid })
     }
 
     fn verify_head(&self, expected: &ChangesHead) -> Result<(), String> {
         if &Self::read(&self.worktree)? != self || &self.head()? != expected {
-            return Err(STALE_WORKTREE.into());
+            return Err(stale_worktree().into());
         }
         Ok(())
     }
@@ -454,14 +590,16 @@ fn read_entries(identity: &Arc<CheckoutIdentity>) -> Result<Vec<StashEntry>, Str
             "--date=raw",
             "--format=tformat:%H%x00%P%x00%gD%x00%gn%x00%ge%x00%gs",
         ]),
-        "无法读取 Stash 列表",
+        tr("无法读取 Stash 列表", "Could not read the stash list"),
     )?;
     let mut entries = Vec::new();
     let mut data = data.as_slice();
     while !data.is_empty() {
         let mut take = || {
-            let (field, remaining) =
-                git::split_at_byte(data, 0).ok_or("Git 返回了不完整的 Stash 记录")?;
+            let (field, remaining) = git::split_at_byte(data, 0).ok_or(tr(
+                "Git 返回了不完整的 Stash 记录",
+                "Git returned an incomplete stash record",
+            ))?;
             data = remaining;
             Ok::<_, String>(field)
         };
@@ -478,7 +616,10 @@ fn read_entries(identity: &Arc<CheckoutIdentity>) -> Result<Vec<StashEntry>, Str
         let date = raw_date
             .strip_prefix(b"refs/stash@{")
             .and_then(|s| s.strip_suffix(b"}"))
-            .ok_or("Git 返回了无效的 Stash 时间")?;
+            .ok_or(tr(
+                "Git 返回了无效的 Stash 时间",
+                "Git returned an invalid stash time",
+            ))?;
         let log = ReflogEntry {
             date: date.to_vec(),
             name: take()?.to_vec(),
@@ -503,19 +644,19 @@ fn find_entry<'a>(
     selected: &StashEntry,
 ) -> Result<&'a StashEntry, String> {
     let mut matches = entries.iter().filter(|entry| entry.oid == selected.oid);
-    let matched = matches.next().ok_or(STALE_ENTRY)?;
+    let matched = matches.next().ok_or(stale_entry())?;
     if matches.next().is_some() {
-        return Err(AMBIGUOUS_ENTRY.into());
+        return Err(ambiguous_entry().into());
     }
     if !matched.same_log_entry(selected) {
-        return Err(STALE_ENTRY.into());
+        return Err(stale_entry().into());
     }
     Ok(matched)
 }
 
 fn verify_selection(snapshot: &StashSnapshot, entry: &StashEntry) -> Result<(), String> {
     if snapshot.entries.get(entry.index) != Some(entry) {
-        return Err(STALE_ENTRY.into());
+        return Err(stale_entry().into());
     }
     snapshot.identity.verify_head(&snapshot.head)
 }

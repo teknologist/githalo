@@ -1,5 +1,5 @@
 use super::*;
-use crate::i18n::{AutoFetchInterval, AutoFetchScope};
+use crate::i18n::{AutoFetchInterval, AutoFetchScope, is_zh, tr};
 use crate::registry::HistoricalCounts;
 use crate::worktree::{SyncCounts, SyncStatus, UpstreamStatus};
 use std::ffi::OsStr;
@@ -218,9 +218,15 @@ fn parse_sync_status(snapshot: &SyncSnapshot) -> ParsedSyncStatus {
             (
                 display_ref(branch_ref),
                 match upstream {
-                    UpstreamStatus::NotConfigured => Some("未设置上游".to_owned()),
-                    UpstreamStatus::Unavailable { .. } => Some("上游引用不可用".into()),
-                    UpstreamStatus::Deleted { .. } => Some("上游已删除".into()),
+                    UpstreamStatus::NotConfigured => {
+                        Some(tr("未设置上游", "No upstream").to_owned())
+                    }
+                    UpstreamStatus::Unavailable { .. } => {
+                        Some(tr("上游引用不可用", "Upstream ref unavailable").into())
+                    }
+                    UpstreamStatus::Deleted { .. } => {
+                        Some(tr("上游已删除", "Upstream deleted").into())
+                    }
                     UpstreamStatus::ReadFailed { reason } => Some(reason.clone()),
                     UpstreamStatus::Resolved { comparison, .. } => {
                         comparison.as_ref().err().cloned()
@@ -228,15 +234,22 @@ fn parse_sync_status(snapshot: &SyncSnapshot) -> ParsedSyncStatus {
                 },
             )
         }
-        SyncStatus::DetachedHead { head_oid } => {
-            (head_oid.chars().take(8).collect(), Some("分离 HEAD".into()))
-        }
-        SyncStatus::UnbornBranch { branch_ref, .. } => {
-            (display_ref(branch_ref), Some("尚无提交".into()))
-        }
-        SyncStatus::WorktreeUnavailable { reason } => {
-            ("—".into(), Some(format!("工作树不可访问（{reason}）")))
-        }
+        SyncStatus::DetachedHead { head_oid } => (
+            head_oid.chars().take(8).collect(),
+            Some(tr("分离 HEAD", "Detached HEAD").into()),
+        ),
+        SyncStatus::UnbornBranch { branch_ref, .. } => (
+            display_ref(branch_ref),
+            Some(tr("尚无提交", "No commits").into()),
+        ),
+        SyncStatus::WorktreeUnavailable { reason } => (
+            "—".into(),
+            Some(if is_zh() {
+                format!("工作树不可访问（{reason}）")
+            } else {
+                format!("Worktree is not accessible ({reason})")
+            }),
+        ),
         SyncStatus::ReadFailed { reason } => ("—".into(), Some(reason.clone())),
     };
     ParsedSyncStatus {
@@ -331,7 +344,11 @@ impl RepoRow {
         self.issue = parsed.issue;
         if let Some((previous, message)) = &self.failure {
             if source(previous).is_some() && source(previous) == source(&snapshot.status) {
-                self.issue = Some(format!("Fetch 失败（{message}）"));
+                self.issue = Some(if is_zh() {
+                    format!("Fetch 失败（{message}）")
+                } else {
+                    format!("Fetch failed ({message})")
+                });
                 self.counts = self.confirmed.as_ref().map(|c| c.counts);
                 self.historical_at = self.confirmed.as_ref().map(|c| c.at);
                 self.historical = self.counts.is_some();
@@ -916,7 +933,13 @@ impl Workspace {
                         && self.repo(*other).and_then(|r| r.common.as_ref()) == common.as_ref())
         }) {
             if self.selected == Some(id) {
-                self.message = Some("当前仓库的写操作结束后可再次获取".into());
+                self.message = Some(
+                    tr(
+                        "当前仓库的写操作结束后可再次获取",
+                        "You can fetch again once the current write operation finishes",
+                    )
+                    .into(),
+                );
             }
             return;
         }
@@ -928,7 +951,13 @@ impl Workspace {
                 .any(|r| r.target.id != id && r.fetching && r.common.as_ref() == Some(common_dir))
         {
             if self.selected == Some(id) {
-                self.message = Some("同仓库的关联工作树正在获取远端引用，请稍候".into());
+                self.message = Some(
+                    tr(
+                        "同仓库的关联工作树正在获取远端引用，请稍候",
+                        "A linked worktree of this repository is fetching remote refs. Please wait",
+                    )
+                    .into(),
+                );
             }
             return;
         }
@@ -985,7 +1014,13 @@ impl Workspace {
                         && self.repo(*other).and_then(|r| r.common.as_ref()) == common.as_ref())
         }) {
             if self.selected == Some(id) {
-                self.message = Some("当前仓库的写操作结束后可再次刷新".into());
+                self.message = Some(
+                    tr(
+                        "当前仓库的写操作结束后可再次刷新",
+                        "You can refresh again once the current write operation finishes",
+                    )
+                    .into(),
+                );
             }
             return false;
         }
