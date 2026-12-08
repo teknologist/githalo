@@ -16,7 +16,7 @@ async-channel = "2.5"
 chrono = "0.4"
 dirs = "6"
 pulldown-cmark = { version = "0.13", default-features = false }
-rusqlite = { version = "0.39", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 sha2 = "0.10"
 syntect = { version = "5.2", default-features = false, features = ["default-fancy"] }
 tempfile = "3"
