@@ -286,7 +286,7 @@ fn render_rich_text(
         if span.style.code {
             style.background_color = Some(rgb(t.md_code_inline_bg).into());
             style.color = Some(rgb(t.md_code_inline_fg).into());
-            font_overrides.push((range.clone(), SharedString::from(mono_font())));
+            font_overrides.push((range.clone(), mono_font()));
         }
         if let Some(link_idx) = span.style.link_idx
             && let Some(link) = rich.links.get(link_idx)
@@ -812,8 +812,9 @@ fn render_code_block(
                         .flex()
                         .flex_col()
                         .font_family(mono_font())
-                        .text_size(rems(0.8125))
-                        .line_height(rems(1.48))
+                        .font_weight(crate::ui::history::code_font_weight())
+                        .text_size(crate::ui::history::code_rems(0.8125))
+                        .line_height(crate::ui::history::code_rems(1.48))
                         .text_color(rgb(t.text))
                         .children(lines.iter().map(|line| {
                             if line.text.is_empty() {

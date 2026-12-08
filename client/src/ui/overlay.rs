@@ -22,8 +22,8 @@ use gpui::{
 };
 
 use super::admin::{
-    CloneRepoForm, CompareRevisionsDialog, FileInspectDialog, GitPathConfigDialog, InitRepoForm,
-    RemotesDialog, TagsDialog,
+    CloneRepoForm, CompareRevisionsDialog, FileInspectDialog, FontPickerDialog,
+    GitPathConfigDialog, InitRepoForm, RemotesDialog, TagsDialog,
 };
 use super::branches::{
     BranchMenuTarget, CheckoutAndRebaseDialog, CheckoutRemoteForm, DeleteRemoteBranchDialog,
@@ -194,6 +194,7 @@ pub(super) enum Dialog {
     InitRepo(InitRepoForm),
     Remotes(RemotesDialog),
     GitPathConfig(GitPathConfigDialog),
+    FontPicker(FontPickerDialog),
     CreateWorktree(CreateWorktreeForm),
     RemoveWorktree(RemoveWorktreeDialog),
     SyncWorktree(SyncWorktreeDialog),
@@ -2458,6 +2459,12 @@ impl DesktopView {
                     .aria_label(tr("管理远端仓库", "Manage Remotes"))
                     .w(px(560.))
                     .child(self.remotes_dialog(form, viewport_height, cx));
+            }
+            Dialog::FontPicker(dialog) => {
+                container = container
+                    .aria_label(tr("选择字体", "Choose Font"))
+                    .w(px(560.))
+                    .child(self.font_picker_dialog(dialog, cx));
             }
             Dialog::GitPathConfig(dialog) => {
                 container = container

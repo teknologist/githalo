@@ -77,6 +77,20 @@ pub(super) struct GitPathConfigDialog {
     pub(super) error: Option<SharedString>,
 }
 
+/// Which font setting the font picker edits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FontTarget {
+    Interface,
+    Code,
+}
+
+/// Font picker opened from the settings Appearance pane.
+pub(super) struct FontPickerDialog {
+    pub(super) target: FontTarget,
+    pub(super) filter: Entity<TextField>,
+    pub(super) fonts: Arc<Vec<SharedString>>,
+}
+
 pub(super) struct PrecomputedBlameRow {
     oid: String,
     short_oid: SharedString,
@@ -2391,8 +2405,9 @@ impl DesktopView {
                     .border_color(rgb(theme().border))
                     .p(px(6.))
                     .font_family(crate::ui::history::mono_font())
-                    .text_size(px(11.5))
-                    .line_height(px(18.))
+                    .font_weight(crate::ui::history::code_font_weight())
+                    .text_size(crate::ui::history::code_px(11.5))
+                    .line_height(crate::ui::history::code_px(18.))
                     .child(right_content);
 
                 div()
@@ -2927,6 +2942,177 @@ impl DesktopView {
                 cx,
             );
         }
+    }
+
+    pub(super) fn open_font_picker(
+        &mut self,
+        target: FontTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut names = cx.text_system().all_font_names();
+        names.retain(|name| !name.starts_with('.'));
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup();
+        let fonts = Arc::new(names.into_iter().map(SharedString::from).collect());
+        let filter =
+            cx.new(|cx| TextField::new(tr("搜索字体", "Search fonts"), String::new(), false, cx));
+        cx.subscribe(&filter, |_, _, _: &text_field::Changed, cx| cx.notify())
+            .detach();
+        self.open_confirmation(
+            Dialog::FontPicker(FontPickerDialog {
+                target,
+                filter: filter.clone(),
+                fonts,
+            }),
+            window,
+            cx,
+        );
+        filter.focus_handle(cx).focus(window, cx);
+    }
+
+    fn apply_font_choice(
+        &mut self,
+        target: FontTarget,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            FontTarget::Interface => self.set_ui_font(name, cx),
+            FontTarget::Code => self.set_code_font(name, cx),
+        }
+        self.open_settings_dialog(window, cx);
+    }
+
+    pub(super) fn font_picker_dialog(
+        &self,
+        dialog: &FontPickerDialog,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let target = dialog.target;
+        let (title, current) = match target {
+            FontTarget::Interface => (tr("界面字体", "Interface Font"), self.ui_font.clone()),
+            FontTarget::Code => (tr("代码字体", "Code Font"), self.code_font.clone()),
+        };
+        let query = dialog.filter.read(cx).text().trim().to_lowercase();
+        let matches: Arc<Vec<SharedString>> = Arc::new(
+            dialog
+                .fonts
+                .iter()
+                .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
+                .cloned()
+                .collect(),
+        );
+        let count = matches.len();
+        let preview = if target == FontTarget::Code {
+            "fn main() { 0O1lI }"
+        } else {
+            "The quick brown fox · 敏捷的狐狸"
+        };
+        let weak_view = cx.weak_entity();
+        let list_current = current.clone();
+        let list = uniform_list("font-picker-list", count, move |range, _, _| {
+            range
+                .filter_map(|idx| {
+                    let name = matches.get(idx)?.clone();
+                    let selected = name.as_ref() == list_current;
+                    let view = weak_view.clone();
+                    let chosen = name.to_string();
+                    Some(
+                        div()
+                            .id(("font-picker-row", idx))
+                            .h(px(30.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .when(selected, |row| row.bg(rgb(theme().accent_bg)))
+                            .hover(|row| row.bg(rgb(theme().hover)))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(12.5))
+                                    .font_family(name.clone())
+                                    .child(name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme().muted))
+                                    .font_family(name)
+                                    .child(preview),
+                            )
+                            .on_click(move |_, window, cx| {
+                                let chosen = chosen.clone();
+                                view.update(cx, |view, cx| {
+                                    view.apply_font_choice(target, chosen, window, cx)
+                                })
+                                .ok();
+                            }),
+                    )
+                })
+                .collect()
+        })
+        .h(px(320.));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(dialog_heading(title))
+            .child(dialog.filter.clone())
+            .child(
+                div()
+                    .border_1()
+                    .border_color(rgb(theme().border))
+                    .rounded(px(6.))
+                    .p(px(4.))
+                    .child(if count == 0 {
+                        div()
+                            .h(px(320.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(theme().muted))
+                            .child(tr("没有匹配的字体", "No matching fonts"))
+                            .into_any_element()
+                    } else {
+                        list.into_any_element()
+                    }),
+            )
+            .child(
+                div()
+                    .pt(px(2.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        text_button(
+                            "font-picker-default",
+                            tr("使用默认字体", "Use Default"),
+                            current.is_empty(),
+                        )
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                view.apply_font_choice(target, String::new(), window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        text_button("font-picker-cancel", tr("取消", "Cancel"), false).on_click(
+                            cx.listener(|view, _, window, cx| {
+                                view.open_settings_dialog(window, cx)
+                            }),
+                        ),
+                    ),
+            )
     }
 
     pub(super) fn open_git_path_dialog(
@@ -3817,6 +4003,125 @@ impl DesktopView {
                     }))
                     .into_any_element(),
             ))
+            .child(row(
+                tr("界面字体", "Interface font"),
+                self.font_setting_control(FontTarget::Interface, cx),
+            ))
+            .child(row(
+                tr("界面字重", "Interface weight"),
+                self.font_weight_control(FontTarget::Interface, cx),
+            ))
+            .child(row(
+                tr("代码字体", "Code font"),
+                self.font_setting_control(FontTarget::Code, cx),
+            ))
+            .child(row(tr("代码字号", "Code size"), self.code_size_control(cx)))
+            .child(row(
+                tr("代码字重", "Code weight"),
+                self.font_weight_control(FontTarget::Code, cx),
+            ))
+    }
+
+    /// Weight choices for the interface or code font.
+    fn font_weight_control(&self, target: FontTarget, cx: &mut Context<Self>) -> AnyElement {
+        let weights = [
+            (300u16, tr("细", "Light")),
+            (400, tr("常规", "Regular")),
+            (500, tr("中等", "Medium")),
+            (600, tr("半粗", "Semibold")),
+            (700, tr("粗", "Bold")),
+        ];
+        let (id, current) = match target {
+            FontTarget::Interface => ("settings-ui-weight", self.ui_font_weight),
+            FontTarget::Code => ("settings-code-weight", self.code_font_weight),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .rounded(px(6.))
+            .bg(rgb(theme().sidebar_bg))
+            .p(px(3.))
+            .children(weights.into_iter().enumerate().map(|(i, (weight, label))| {
+                text_button((id, i), label, current == weight)
+                    .aria_selected(current == weight)
+                    .font_weight(FontWeight(weight as f32))
+                    .on_click(cx.listener(move |v, _, _, cx| match target {
+                        FontTarget::Interface => v.set_ui_font_weight(weight, cx),
+                        FontTarget::Code => v.set_code_font_metrics(v.code_font_scale, weight, cx),
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    /// −/percent/+ stepper for code text size; the percent button resets to 100%.
+    fn code_size_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        let scale = self.code_font_scale;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .child(
+                command_button("settings-code-size-down", "−", false, scale > 70)
+                    .aria_label(tr("减小代码字号", "Smaller code text"))
+                    .when(scale > 70, |b| {
+                        b.on_click(cx.listener(move |v, _, _, cx| {
+                            v.set_code_font_metrics(scale.saturating_sub(5), v.code_font_weight, cx)
+                        }))
+                    }),
+            )
+            .child(
+                text_button("settings-code-size-reset", format!("{scale}%"), false)
+                    .aria_label(tr("重置为 100%", "Reset to 100%"))
+                    .tooltip(tooltip(tr("重置为 100%", "Reset to 100%").to_owned()))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.set_code_font_metrics(100, v.code_font_weight, cx)
+                    })),
+            )
+            .child(
+                command_button("settings-code-size-up", "+", false, scale < 200)
+                    .aria_label(tr("增大代码字号", "Larger code text"))
+                    .when(scale < 200, |b| {
+                        b.on_click(cx.listener(move |v, _, _, cx| {
+                            v.set_code_font_metrics(scale + 5, v.code_font_weight, cx)
+                        }))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Settings control for one font: the current font (shown in that font) opens the picker.
+    fn font_setting_control(&self, target: FontTarget, cx: &mut Context<Self>) -> AnyElement {
+        let (id, current, default_name) = match target {
+            FontTarget::Interface => (
+                "settings-ui-font",
+                self.ui_font.clone(),
+                tr("系统默认", "System default").to_owned(),
+            ),
+            FontTarget::Code => (
+                "settings-code-font",
+                self.code_font.clone(),
+                format!(
+                    "{} ({})",
+                    super::history::default_mono_font(),
+                    tr("默认", "default")
+                ),
+            ),
+        };
+        let label = if current.is_empty() {
+            default_name
+        } else {
+            current.clone()
+        };
+        let mut button = text_button(id, format!("{label} …"), false)
+            .tooltip(tooltip(tr("选择字体", "Choose font").to_owned()))
+            .on_click(cx.listener(move |v, _, w, cx| v.open_font_picker(target, w, cx)));
+        if target == FontTarget::Code {
+            button = button.font_family(super::history::mono_font());
+        } else if !current.is_empty() {
+            button = button.font_family(SharedString::from(current));
+        }
+        button.into_any_element()
     }
 
     fn settings_general_pane(&self, cx: &mut Context<Self>) -> Div {
@@ -4094,6 +4399,106 @@ impl DesktopView {
                     ),
             )
             .child(self.settings_git_paths_section(cx))
+            .when(cfg!(target_os = "macos"), |pane| {
+                pane.child(self.settings_cli_section(cx))
+            })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn settings_cli_section(&self, _cx: &mut Context<Self>) -> Div {
+        div()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn settings_cli_section(&self, cx: &mut Context<Self>) -> Div {
+        use super::cli_install::{CLI_TARGET, cli_install_state, install_cli};
+        let target = Path::new(CLI_TARGET);
+        let state = cli_install_state(target);
+        let (status, status_color) = match (&self.cli_install_result, state) {
+            (_, _) if self.cli_installing => {
+                (tr("正在安装…", "Installing…").to_owned(), theme().muted)
+            }
+            (Some(Err(err)), _) => (err.clone(), theme().error),
+            (_, Some(true)) => (
+                format!("{} {CLI_TARGET}", tr("已安装到", "Installed at")),
+                theme().muted,
+            ),
+            (_, Some(false)) => (
+                format!(
+                    "{CLI_TARGET} {}",
+                    tr("已被其他程序占用", "is used by another program")
+                ),
+                theme().error,
+            ),
+            (_, None) => (tr("未安装", "Not installed").to_owned(), theme().muted),
+        };
+        let label = if state == Some(true) {
+            tr("重新安装", "Reinstall")
+        } else {
+            tr("安装命令", "Install Command")
+        };
+        let enabled = !self.cli_installing && state != Some(false);
+        let card = settings_card().child(
+            div()
+                .px(px(14.))
+                .py(px(11.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme().text))
+                                .child(tr(
+                                    "在终端中输入 githalo 打开当前仓库",
+                                    "Type githalo in a terminal to open the current repository",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(status_color))
+                                .child(status),
+                        ),
+                )
+                .child(
+                    command_button("settings-install-cli", label, false, enabled)
+                        .flex_shrink_0()
+                        .when(enabled, |b| {
+                            b.on_click(cx.listener(|view, _, _, cx| {
+                                view.cli_installing = true;
+                                view.cli_install_result = None;
+                                cx.notify();
+                                let task = cx
+                                    .background_executor()
+                                    .spawn(async { install_cli(Path::new(CLI_TARGET)) });
+                                cx.spawn(async move |view, cx| {
+                                    let result = task.await;
+                                    let _ = view.update(cx, |view, cx| {
+                                        view.cli_installing = false;
+                                        view.cli_install_result =
+                                            Some(result.map(|p| p.display().to_string()));
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            }))
+                        }),
+                ),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(settings_section_label(tr("命令行工具", "COMMAND LINE")))
+            .child(card)
     }
 
     fn settings_git_paths_section(&self, cx: &mut Context<Self>) -> Div {

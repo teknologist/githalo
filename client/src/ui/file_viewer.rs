@@ -2287,7 +2287,8 @@ impl DesktopView {
                     .bg(rgb(theme().panel))
                     .py(px(4.))
                     .font_family(crate::ui::history::mono_font())
-                    .text_size(px(11.5))
+                    .font_weight(crate::ui::history::code_font_weight())
+                    .text_size(crate::ui::history::code_px(11.5))
                     .children(
                         dialog
                             .hunk

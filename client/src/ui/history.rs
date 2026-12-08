@@ -5076,11 +5076,12 @@ impl SplitDiffRow {
             .items_center()
             .w_full()
             .min_w_0()
-            .h(rems(DIFF_ROW_HEIGHT))
+            .h(code_rems(DIFF_ROW_HEIGHT))
             .overflow_hidden()
             .font_family(mono_font())
-            .text_size(rems(0.78))
-            .line_height(rems(1.22))
+            .font_weight(code_font_weight())
+            .text_size(code_rems(0.78))
+            .line_height(code_rems(1.22))
             .whitespace_nowrap();
         match self {
             Self::Banner {
@@ -5156,7 +5157,7 @@ impl SplitDiffRow {
                         .items_center()
                         .w_full()
                         .min_w_0()
-                        .h(rems(DIFF_ROW_HEIGHT))
+                        .h(code_rems(DIFF_ROW_HEIGHT))
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .px(px(12.))
@@ -5742,7 +5743,52 @@ pub(super) fn render_patch_view_with_options(
     }
 }
 
-pub(super) fn mono_font() -> &'static str {
+/// User-chosen code font; `None` means the platform default from [`default_mono_font`].
+static CODE_FONT: std::sync::RwLock<Option<SharedString>> = std::sync::RwLock::new(None);
+
+/// Sets the code font used by [`mono_font`]; an empty name restores the platform default.
+pub(super) fn set_code_font(name: &str) {
+    let name = name.trim();
+    let value = (!name.is_empty()).then(|| SharedString::from(name.to_owned()));
+    *CODE_FONT.write().unwrap_or_else(|e| e.into_inner()) = value;
+}
+
+/// Code text size in percent (100 = default) and code font weight, set from preferences.
+static CODE_FONT_SCALE: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(100);
+static CODE_FONT_WEIGHT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(400);
+
+pub(super) fn set_code_font_metrics(scale_percent: u16, weight: u16) {
+    use std::sync::atomic::Ordering::Relaxed;
+    CODE_FONT_SCALE.store(scale_percent, Relaxed);
+    CODE_FONT_WEIGHT.store(weight, Relaxed);
+}
+
+/// Multiplier applied to code text sizes and code line heights.
+pub(super) fn code_scale() -> f32 {
+    CODE_FONT_SCALE.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.
+}
+
+pub(super) fn code_rems(base: f32) -> gpui::Rems {
+    rems(base * code_scale())
+}
+
+pub(super) fn code_px(base: f32) -> Pixels {
+    px(base * code_scale())
+}
+
+pub(super) fn code_font_weight() -> FontWeight {
+    FontWeight(CODE_FONT_WEIGHT.load(std::sync::atomic::Ordering::Relaxed) as f32)
+}
+
+pub(super) fn mono_font() -> SharedString {
+    CODE_FONT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| SharedString::new_static(default_mono_font()))
+}
+
+pub(super) fn default_mono_font() -> &'static str {
     if cfg!(target_os = "macos") {
         "Menlo"
     } else if cfg!(target_os = "windows") {
@@ -5873,13 +5919,14 @@ impl DiffLine {
             .flex()
             .items_center()
             .w_full()
-            .h(rems(1.375))
+            .h(code_rems(1.375))
             .gap(px(4.))
             .pr(px(12.))
             .bg(rgb(background))
             .font_family(mono_font())
-            .text_size(rems(0.78))
-            .line_height(rems(1.2))
+            .font_weight(code_font_weight())
+            .text_size(code_rems(0.78))
+            .line_height(code_rems(1.2))
             .whitespace_nowrap()
             .children(action_gutter)
             .child(number(self.old))

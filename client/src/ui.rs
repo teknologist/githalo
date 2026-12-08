@@ -24,6 +24,8 @@ mod app_menu;
 mod branches;
 mod change_menu;
 mod cherry_pick;
+#[cfg(target_os = "macos")]
+mod cli_install;
 mod code_editor;
 mod components;
 mod daily;
@@ -361,12 +363,25 @@ pub struct DesktopView {
     allow_window_close: bool,
     pub(super) pending_open_new_branch: bool,
     pub(super) pending_open_stash_save: bool,
+    /// Repository root requested from outside (command line / Finder); selected once it is registered.
+    pending_open_root: Option<PathBuf>,
+    /// Settings → Command line: install in progress / last result message.
+    pub(super) cli_installing: bool,
+    pub(super) cli_install_result: Option<Result<String, String>>,
     pub(super) auto_check_updates: bool,
     pub(super) auto_fetch_interval: AutoFetchInterval,
     pub(super) auto_fetch_scope: AutoFetchScope,
     window_active: bool,
     auto_fetch_generation: u64,
     pub(super) git_path: String,
+    /// Interface font family (empty = platform default).
+    pub(super) ui_font: String,
+    /// Code font family (empty = platform default monospace).
+    pub(super) code_font: String,
+    pub(super) ui_font_weight: u16,
+    pub(super) code_font_weight: u16,
+    /// Code text size in percent of the default.
+    pub(super) code_font_scale: u16,
     pub(super) repo_git_paths: BTreeMap<String, String>,
     pub(super) git_probe_seq: u64,
     pub(super) git_probing: bool,
@@ -388,6 +403,8 @@ fn theme_mode_from_appearance(appearance: WindowAppearance) -> ThemeMode {
 impl DesktopView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let prefs = AppPreferences::load(&AppPreferences::default_path());
+        history::set_code_font(&prefs.code_font);
+        history::set_code_font_metrics(prefs.code_font_scale, prefs.code_font_weight);
         i18n::apply_preference(prefs.language);
         githalo::git_env::apply_settings(&githalo::git_env::GitBinarySettings::from_preferences(
             &prefs,
@@ -462,6 +479,18 @@ impl DesktopView {
                         view.sync_worktree_sync_dialog(cx);
                         cx.notify();
                     })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let open_requests = open_request_channel().1.clone();
+        cx.spawn(async move |view, cx| {
+            while let Ok(path) = open_requests.recv().await {
+                if view
+                    .update(cx, |view, cx| view.open_external_path(path, cx))
                     .is_err()
                 {
                     break;
@@ -617,12 +646,20 @@ impl DesktopView {
             allow_window_close: false,
             pending_open_new_branch: false,
             pending_open_stash_save: false,
+            pending_open_root: None,
+            cli_installing: false,
+            cli_install_result: None,
             auto_check_updates: prefs.auto_check_updates,
             auto_fetch_interval: prefs.auto_fetch_interval,
             auto_fetch_scope: prefs.auto_fetch_scope,
             window_active: window.is_window_active(),
             auto_fetch_generation: 0,
             git_path: prefs.git_path,
+            ui_font: prefs.ui_font,
+            code_font: prefs.code_font,
+            ui_font_weight: prefs.ui_font_weight,
+            code_font_weight: prefs.code_font_weight,
+            code_font_scale: prefs.code_font_scale,
             repo_git_paths: prefs.repo_git_paths,
             git_probe_seq: 0,
             git_probing: false,
@@ -697,6 +734,11 @@ impl DesktopView {
             group_repo_order: self.group_repo_order.clone(),
             nested_repo_order: self.nested_repo_order.clone(),
             git_path: self.git_path.clone(),
+            ui_font: self.ui_font.clone(),
+            code_font: self.code_font.clone(),
+            ui_font_weight: self.ui_font_weight,
+            code_font_weight: self.code_font_weight,
+            code_font_scale: self.code_font_scale,
             repo_git_paths: self.repo_git_paths.clone(),
         };
         enqueue_save_preferences(prefs);
@@ -823,6 +865,55 @@ impl DesktopView {
             self.file_viewer_ui.remeasure_previews(cx);
             self.save_preferences();
             self.refresh_app_menus(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_ui_font(&mut self, name: String, cx: &mut Context<Self>) {
+        let name = name.trim().to_owned();
+        if self.ui_font != name {
+            self.ui_font = name;
+            self.sidebar_list_state.remeasure();
+            self.save_preferences();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_code_font(&mut self, name: String, cx: &mut Context<Self>) {
+        let name = name.trim().to_owned();
+        if self.code_font != name {
+            history::set_code_font(&name);
+            self.code_font = name;
+            self.save_preferences();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_ui_font_weight(&mut self, weight: u16, cx: &mut Context<Self>) {
+        let weight = githalo::i18n::normalize_font_weight(weight);
+        if self.ui_font_weight != weight {
+            self.ui_font_weight = weight;
+            self.sidebar_list_state.remeasure();
+            self.save_preferences();
+            cx.notify();
+        }
+    }
+
+    /// Updates code size (percent) and weight together; both feed the code-font globals.
+    pub(super) fn set_code_font_metrics(
+        &mut self,
+        scale: u16,
+        weight: u16,
+        cx: &mut Context<Self>,
+    ) {
+        let scale = githalo::i18n::normalize_code_font_scale(scale);
+        let weight = githalo::i18n::normalize_font_weight(weight);
+        if self.code_font_scale != scale || self.code_font_weight != weight {
+            self.code_font_scale = scale;
+            self.code_font_weight = weight;
+            history::set_code_font_metrics(scale, weight);
+            self.file_viewer_ui.remeasure_previews(cx);
+            self.save_preferences();
             cx.notify();
         }
     }
@@ -2961,8 +3052,101 @@ pub(super) fn abbreviate_home_path(raw: &str) -> String {
     raw.to_owned()
 }
 
+/// Queue of folders the app was asked to open (command-line arguments and macOS "open" events).
+fn open_request_channel() -> &'static (
+    async_channel::Sender<PathBuf>,
+    async_channel::Receiver<PathBuf>,
+) {
+    static CHANNEL: OnceLock<(
+        async_channel::Sender<PathBuf>,
+        async_channel::Receiver<PathBuf>,
+    )> = OnceLock::new();
+    CHANNEL.get_or_init(async_channel::unbounded)
+}
+
+/// Asks the window to add (if needed) and select the repository containing `path`.
+pub fn request_open_path(path: PathBuf) {
+    let _ = open_request_channel().0.try_send(path);
+}
+
+/// Converts a `file://` URL from the platform into a local path.
+pub fn file_url_to_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(byte) =
+                u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16)
+        {
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    (!decoded.is_empty()).then(|| PathBuf::from(decoded))
+}
+
+impl DesktopView {
+    fn find_repo_by_root(&self, root: &std::path::Path) -> Option<WorktreeId> {
+        self.workspace
+            .repos
+            .iter()
+            .find(|repo| repo.target.root == root)
+            .map(|repo| repo.target.id)
+    }
+
+    /// Adds the repository containing `path` if it is not registered yet, then selects it.
+    fn open_external_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        match githalo::git::discover(&path) {
+            Ok(root) => {
+                if self.find_repo_by_root(&root).is_none() {
+                    self.dispatch(
+                        Action::AddRepos {
+                            paths: vec![root.clone()],
+                            group: None,
+                        },
+                        cx,
+                    );
+                }
+                self.pending_open_root = Some(root);
+            }
+            // Not a repository: let the normal add flow scan it as a folder or report the error.
+            Err(_) => self.dispatch(
+                Action::AddRepos {
+                    paths: vec![path],
+                    group: None,
+                },
+                cx,
+            ),
+        }
+        cx.notify();
+    }
+
+    fn sync_pending_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = &self.pending_open_root else {
+            return;
+        };
+        let Some(id) = self.find_repo_by_root(root) else {
+            return;
+        };
+        self.pending_open_root = None;
+        cx.defer_in(window, move |view, window, cx| {
+            view.select_repo(id, None, window, cx);
+            window.activate_window();
+        });
+    }
+}
+
 impl Render for DesktopView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_pending_open(window, cx);
         self.sync_sidebar_board_cache(cx);
         self.sync_container_discovery_dialog(window, cx);
         self.sync_pending_dialogs(window, cx);
@@ -2991,6 +3175,12 @@ impl Render for DesktopView {
             .text_color(rgb(theme().text))
             .text_size(rems(0.8125))
             .line_height(rems(1.22))
+            .when(self.ui_font_weight != 400, |root| {
+                root.font_weight(gpui::FontWeight(self.ui_font_weight as f32))
+            })
+            .when(!self.ui_font.is_empty(), |root| {
+                root.font_family(gpui::SharedString::from(self.ui_font.clone()))
+            })
             .on_action(cx.listener(|view, _: &Dismiss, window, cx| {
                 if view.popup_menu_visible {
                     view.close_popup_menu(cx);
@@ -3309,5 +3499,25 @@ mod tests {
         assert_eq!(format_sync_badge_count(1).as_deref(), Some("1"));
         assert_eq!(format_sync_badge_count(999).as_deref(), Some("999"));
         assert_eq!(format_sync_badge_count(1000).as_deref(), Some("999+"));
+    }
+}
+
+#[cfg(test)]
+mod open_path_tests {
+    use super::file_url_to_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn file_urls_from_finder_decode_to_local_paths() {
+        // Finder / `open` percent-encode spaces and non-ASCII names; the repo lookup needs the real path.
+        assert_eq!(
+            file_url_to_path("file:///Users/eric/Dev/my%20repo/"),
+            Some(PathBuf::from("/Users/eric/Dev/my repo/"))
+        );
+        assert_eq!(
+            file_url_to_path("file://localhost/tmp/%E4%BB%93%E5%BA%93"),
+            Some(PathBuf::from("/tmp/仓库"))
+        );
+        assert_eq!(file_url_to_path("https://example.com/x"), None);
     }
 }

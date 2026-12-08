@@ -1210,7 +1210,7 @@ impl DesktopView {
                             .gap(px(8.))
                             .child(
                                 div()
-                                    .w(px(64.))
+                                    .w(super::operations::detail_label_width())
                                     .flex_shrink_0()
                                     .text_color(rgb(theme().muted))
                                     .font_weight(FontWeight::MEDIUM)
@@ -1434,7 +1434,7 @@ impl DesktopView {
                             .gap(px(8.))
                             .child(
                                 div()
-                                    .w(px(64.))
+                                    .w(super::operations::detail_label_width())
                                     .flex_shrink_0()
                                     .text_color(rgb(theme().muted))
                                     .font_weight(FontWeight::MEDIUM)
@@ -3041,7 +3041,7 @@ impl DesktopView {
                     .gap(px(8.))
                     .child(
                         div()
-                            .w(px(64.))
+                            .w(super::operations::detail_label_width())
                             .flex_shrink_0()
                             .text_color(rgb(theme().muted))
                             .font_weight(FontWeight::MEDIUM)

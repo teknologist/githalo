@@ -624,7 +624,7 @@ impl DesktopView {
                     .display()
                     .to_string(),
             ))
-            .child(review_detail("起点", source))
+            .child(review_detail(tr("起点", "Start point"), source))
             .child(form.input.clone())
             .child(
                 div()
@@ -2027,6 +2027,11 @@ fn menu_label(label: impl Into<SharedString>, subtitle: Option<String>) -> AnyEl
         .into_any_element()
 }
 
+/// Width of the label column in review/detail rows; English labels need more room than Chinese.
+pub(super) fn detail_label_width() -> Pixels {
+    if is_zh() { px(64.) } else { px(136.) }
+}
+
 pub(super) fn review_detail(
     label: &'static str,
     value: impl Into<SharedString>,
@@ -2042,7 +2047,7 @@ pub(super) fn review_detail(
         .min_w_0()
         .child(
             div()
-                .w(px(64.))
+                .w(detail_label_width())
                 .flex_shrink_0()
                 .text_color(rgb(theme().muted))
                 .font_weight(FontWeight::MEDIUM)

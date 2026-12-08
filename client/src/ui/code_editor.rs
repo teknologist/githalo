@@ -13,7 +13,7 @@ use gpui::{
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight,
     KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollWheelEvent,
     SharedString, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
-    actions, canvas, div, fill, point, prelude::*, px, rems, rgb, rgba, size,
+    actions, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 
 use super::components::theme;
@@ -172,7 +172,12 @@ pub(super) enum EditorEvent {
     OpenGotoLine,
 }
 
-const LINE_HEIGHT: f32 = 21.0;
+const BASE_LINE_HEIGHT: f32 = 21.0;
+
+/// Editor line height, scaled with the user's code text size.
+fn line_height() -> f32 {
+    BASE_LINE_HEIGHT * crate::ui::history::code_scale()
+}
 const TOP_PADDING: f32 = 6.0;
 const CODE_LEFT_PADDING: f32 = 10.0;
 const CODE_RIGHT_PADDING: f32 = 28.0;
@@ -968,7 +973,7 @@ impl CodeEditor {
         {
             return top;
         }
-        px(TOP_PADDING + line_idx as f32 * LINE_HEIGHT)
+        px(TOP_PADDING + line_idx as f32 * line_height())
     }
 
     fn prev_char(&self, idx: usize) -> usize {
@@ -1159,7 +1164,7 @@ impl CodeEditor {
                     .find(|l| l.line_idx == target_line)?;
                 let idx = rl
                     .shaped
-                    .closest_index_for_position(point(x, px(0.)), px(LINE_HEIGHT))
+                    .closest_index_for_position(point(x, px(0.)), px(line_height()))
                     .unwrap_or_else(|i| i);
                 Some((rl.byte_start + idx).min(target_range.end))
             })
@@ -1385,13 +1390,15 @@ impl CodeEditor {
         {
             return;
         }
-        let line_h = px(LINE_HEIGHT);
+        let line_h = px(line_height());
         let mut line_tops = Vec::with_capacity(self.line_starts.len());
         let mut line_heights = Vec::with_capacity(self.line_starts.len());
         let mut top = px(TOP_PADDING);
 
         let exact = self.line_starts.len() <= MAX_EXACT_WRAP_LINES;
-        let chars_per_row = ((f32::from(wrap_width) / 7.3).floor() as usize).max(16);
+        let chars_per_row = ((f32::from(wrap_width) / (7.3 * crate::ui::history::code_scale()))
+            .floor() as usize)
+            .max(16);
 
         for line_idx in 0..self.line_starts.len() {
             line_tops.push(top);
@@ -1422,7 +1429,7 @@ impl CodeEditor {
                 }
             } else {
                 let rows = line_str.chars().count().div_ceil(chars_per_row).max(1);
-                px(rows as f32 * LINE_HEIGHT)
+                px(rows as f32 * line_height())
             };
             line_heights.push(h);
             top += h;
@@ -1434,7 +1441,7 @@ impl CodeEditor {
             font_size_tenths,
             line_tops,
             line_heights,
-            total_height: top + px(LINE_HEIGHT * 2.0),
+            total_height: top + px(line_height() * 2.0),
         });
     }
 
@@ -1632,7 +1639,7 @@ impl CodeEditor {
         {
             cache.total_height
         } else {
-            px(TOP_PADDING + (self.line_starts.len() as f32 + 2.0) * LINE_HEIGHT)
+            px(TOP_PADDING + (self.line_starts.len() as f32 + 2.0) * line_height())
         };
 
         let max_scroll_y = (total_height - bounds.size.height).max(px(0.));
@@ -1646,11 +1653,11 @@ impl CodeEditor {
                     .line_heights
                     .get(caret_line)
                     .copied()
-                    .unwrap_or(px(LINE_HEIGHT))
+                    .unwrap_or(px(line_height()))
             } else {
-                px(LINE_HEIGHT)
+                px(line_height())
             };
-            let margin = px(LINE_HEIGHT);
+            let margin = px(line_height());
             if caret_top < self.scroll_y + margin {
                 self.scroll_y = (caret_top - margin).max(px(0.));
             } else if caret_top + caret_h > self.scroll_y + bounds.size.height - margin {
@@ -1660,8 +1667,8 @@ impl CodeEditor {
         self.scroll_y = self.scroll_y.clamp(px(0.), max_scroll_y);
 
         // Determine visible logical line range
-        let view_top = (self.scroll_y - px(LINE_HEIGHT * 2.0)).max(px(0.));
-        let view_bottom = self.scroll_y + bounds.size.height + px(LINE_HEIGHT * 2.0);
+        let view_top = (self.scroll_y - px(line_height() * 2.0)).max(px(0.));
+        let view_bottom = self.scroll_y + bounds.size.height + px(line_height() * 2.0);
         let (first_line, last_line) = if self.soft_wrap
             && let Some(cache) = &self.wrap_cache
         {
@@ -1676,8 +1683,8 @@ impl CodeEditor {
             (first, last.max((first + 1).min(self.line_starts.len())))
         } else {
             let first =
-                ((f32::from(view_top) - TOP_PADDING).max(0.0) / LINE_HEIGHT).floor() as usize;
-            let last = (((f32::from(view_bottom) - TOP_PADDING).max(0.0) / LINE_HEIGHT).ceil()
+                ((f32::from(view_top) - TOP_PADDING).max(0.0) / line_height()).floor() as usize;
+            let last = (((f32::from(view_bottom) - TOP_PADDING).max(0.0) / line_height()).ceil()
                 as usize
                 + 1)
             .min(self.line_starts.len());
@@ -1690,7 +1697,7 @@ impl CodeEditor {
         let style = window.text_style();
         let base_font = style.font();
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let line_h = px(LINE_HEIGHT);
+        let line_h = px(line_height());
 
         let caret_line = self.line_index_at(self.caret);
         let mut prev_blame_oid: Option<&str> = None;
@@ -2017,7 +2024,7 @@ impl CodeEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
+        let delta = event.delta.pixel_delta(px(line_height()));
         self.follow_caret = false;
         let max_y = self.layout.as_ref().map_or(px(0.), |l| {
             (l.total_height - l.bounds.size.height).max(px(0.))
@@ -2047,7 +2054,7 @@ impl EditorLayout {
         let rl = self.visible_lines.iter().find(|l| l.line_idx == line_idx)?;
         let pos = rl
             .shaped
-            .position_for_index(byte_offset.saturating_sub(rl.byte_start), px(LINE_HEIGHT))?;
+            .position_for_index(byte_offset.saturating_sub(rl.byte_start), px(line_height()))?;
         Some(pos.x)
     }
 
@@ -2057,7 +2064,7 @@ impl EditorLayout {
             .iter()
             .find(|l| byte_offset >= l.byte_start && byte_offset <= l.byte_start + l.byte_len)?;
         let local = byte_offset - rl.byte_start;
-        let pos = rl.shaped.position_for_index(local, px(LINE_HEIGHT))?;
+        let pos = rl.shaped.position_for_index(local, px(line_height()))?;
         Some(point(
             self.code_bounds.origin.x - self.scroll_x + pos.x,
             self.bounds.origin.y - self.scroll_y + rl.top + pos.y,
@@ -2082,7 +2089,7 @@ impl EditorLayout {
         {
             return last.line_idx;
         }
-        (((f32::from(local_y) - TOP_PADDING).max(0.0) / LINE_HEIGHT).floor() as usize)
+        (((f32::from(local_y) - TOP_PADDING).max(0.0) / line_height()).floor() as usize)
             .min(total_lines.saturating_sub(1))
     }
 
@@ -2106,7 +2113,7 @@ impl EditorLayout {
         let y_in_line = (local_y - rl.top).clamp(px(0.), (rl.height - px(1.)).max(px(0.)));
         let idx = rl
             .shaped
-            .closest_index_for_position(point(local_x, y_in_line), px(LINE_HEIGHT))
+            .closest_index_for_position(point(local_x, y_in_line), px(line_height()))
             .unwrap_or_else(|i| i);
         (rl.byte_start + idx).min(text_len)
     }
@@ -2260,7 +2267,7 @@ impl EntityInputHandler for CodeEditor {
         let top = start_pt.y.clamp(bounds.top(), bounds.bottom());
         Some(Bounds::from_corners(
             point(left, top),
-            point(right, (top + px(LINE_HEIGHT)).min(bounds.bottom())),
+            point(right, (top + px(line_height())).min(bounds.bottom())),
         ))
     }
 
@@ -2306,7 +2313,7 @@ impl Render for CodeEditor {
 
                 let style = window.text_style();
                 let mono_font = style.font();
-                let line_h = px(LINE_HEIGHT);
+                let line_h = px(line_height());
                 let left_chrome_w = layout.blame_width + layout.gutter_width + layout.marker_width;
 
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -2601,7 +2608,8 @@ impl Render for CodeEditor {
             .min_h_0()
             .bg(rgb(theme().panel))
             .font_family(crate::ui::history::mono_font())
-            .text_size(rems(0.8125))
+            .font_weight(crate::ui::history::code_font_weight())
+            .text_size(crate::ui::history::code_rems(0.8125))
             .cursor(CursorStyle::IBeam)
             .key_context("CodeEditor")
             .role(Role::TextInput)

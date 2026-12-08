@@ -433,6 +433,26 @@ pub struct AppPreferences {
     pub git_path: String,
     /// 按项目根路径配置的独立 Git 覆盖映射（`repo_root -> git_path_or_dir`）。
     pub repo_git_paths: BTreeMap<String, String>,
+    /// Font family for the interface (empty = platform default).
+    pub ui_font: String,
+    /// Font family for code, diffs and hashes (empty = platform default monospace).
+    pub code_font: String,
+    /// Interface font weight (100–900, 400 = regular).
+    pub ui_font_weight: u16,
+    /// Code font weight (100–900, 400 = regular).
+    pub code_font_weight: u16,
+    /// Code text size in percent of the default (see [`normalize_code_font_scale`]).
+    pub code_font_scale: u16,
+}
+
+/// Clamps a font weight to CSS-style steps of 100 between 100 and 900.
+pub fn normalize_font_weight(raw: u16) -> u16 {
+    ((raw.clamp(100, 900) + 50) / 100) * 100
+}
+
+/// Clamps the code text size to 70–200% in steps of 5%.
+pub fn normalize_code_font_scale(raw: u16) -> u16 {
+    ((raw.clamp(70, 200) + 2) / 5) * 5
 }
 
 /// Allowed UI zoom percentage presets (90% .. 130%).
@@ -488,6 +508,11 @@ impl Default for AppPreferences {
             nested_repo_order: BTreeMap::new(),
             git_path: String::new(),
             repo_git_paths: BTreeMap::new(),
+            ui_font: String::new(),
+            code_font: String::new(),
+            ui_font_weight: 400,
+            code_font_weight: 400,
+            code_font_scale: 100,
         }
     }
 }
@@ -593,6 +618,27 @@ impl AppPreferences {
                 "git_path" => {
                     prefs.git_path = decode_pref_value(value.trim());
                 }
+                "ui_font" => {
+                    prefs.ui_font = decode_pref_value(value.trim());
+                }
+                "code_font" => {
+                    prefs.code_font = decode_pref_value(value.trim());
+                }
+                "ui_font_weight" => {
+                    if let Ok(parsed) = value.trim().parse::<u16>() {
+                        prefs.ui_font_weight = normalize_font_weight(parsed);
+                    }
+                }
+                "code_font_weight" => {
+                    if let Ok(parsed) = value.trim().parse::<u16>() {
+                        prefs.code_font_weight = normalize_font_weight(parsed);
+                    }
+                }
+                "code_font_scale" => {
+                    if let Ok(parsed) = value.trim().parse::<u16>() {
+                        prefs.code_font_scale = normalize_code_font_scale(parsed);
+                    }
+                }
                 "repo_git_override" => {
                     if let Some((repo_raw, git_raw)) = value.trim().split_once('|') {
                         let repo = decode_pref_value(repo_raw);
@@ -644,7 +690,7 @@ impl AppPreferences {
             .collect::<Vec<_>>()
             .join(",");
         let mut content = format!(
-            "language={}\ntheme={}\nui_scale={}\npull_strategy={}\nshow_commit_details={}\ncommit_details_position={}\ncommit_details_bottom_height={}\ndiff_side_by_side={}\nshow_branches_panel={}\nshow_branches_drawer={}\nbranches_group_by_dir={}\nbranches_show_tags={}\nbranches_only_favorites={}\nbranches_click_mode={}\nfavorite_branches={}\ncommit_group_by_dir={}\ncommit_staging_view={}\ncommit_review_before={}\ncommit_sign_off={}\ncommit_no_verify={}\ncommit_show_conventional={}\nshow_changes_to_parents={}\nmarkdown_view_mode={}\nmarkdown_show_toc={}\nauto_check_updates={}\nauto_fetch_interval={}\nauto_fetch_scope={}\nlast_update_check_epoch={}\nskipped_update_version={}\ngit_path={}\n",
+            "language={}\ntheme={}\nui_scale={}\npull_strategy={}\nshow_commit_details={}\ncommit_details_position={}\ncommit_details_bottom_height={}\ndiff_side_by_side={}\nshow_branches_panel={}\nshow_branches_drawer={}\nbranches_group_by_dir={}\nbranches_show_tags={}\nbranches_only_favorites={}\nbranches_click_mode={}\nfavorite_branches={}\ncommit_group_by_dir={}\ncommit_staging_view={}\ncommit_review_before={}\ncommit_sign_off={}\ncommit_no_verify={}\ncommit_show_conventional={}\nshow_changes_to_parents={}\nmarkdown_view_mode={}\nmarkdown_show_toc={}\nauto_check_updates={}\nauto_fetch_interval={}\nauto_fetch_scope={}\nlast_update_check_epoch={}\nskipped_update_version={}\ngit_path={}\nui_font={}\ncode_font={}\nui_font_weight={}\ncode_font_weight={}\ncode_font_scale={}\n",
             self.language.as_key(),
             self.theme.as_key(),
             normalize_ui_scale(self.ui_scale),
@@ -675,6 +721,11 @@ impl AppPreferences {
             self.last_update_check_epoch,
             self.skipped_update_version,
             encode_pref_value(self.git_path.trim()),
+            encode_pref_value(self.ui_font.trim()),
+            encode_pref_value(self.code_font.trim()),
+            self.ui_font_weight,
+            self.code_font_weight,
+            self.code_font_scale,
         );
         if !self.recent_repos.is_empty() {
             let ids = self
@@ -863,6 +914,11 @@ mod tests {
             nested_repo_order,
             git_path: "/usr/local/git/bin".to_owned(),
             repo_git_paths,
+            ui_font: "Inter Display".to_owned(),
+            code_font: "JetBrains Mono".to_owned(),
+            ui_font_weight: 300,
+            code_font_weight: 500,
+            code_font_scale: 125,
         };
         saved.save(&path).unwrap();
         assert_eq!(AppPreferences::load(&path), saved);
