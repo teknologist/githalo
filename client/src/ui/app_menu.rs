@@ -66,6 +66,7 @@ actions!(
         SetThemeSystem,
         SetThemeLight,
         SetThemeDark,
+        CustomizeAccentColor,
         SetLangSystem,
         SetLangZh,
         SetLangEn,
@@ -351,6 +352,8 @@ pub(super) fn set_menus(cx: &mut App, state: AppMenuState) {
                     .checked(state.theme_pref == ThemePreference::Light),
                 MenuItem::action(tr("深色主题", "Dark"), SetThemeDark)
                     .checked(state.theme_pref == ThemePreference::Dark),
+                MenuItem::separator(),
+                MenuItem::action(tr("自定义强调色…", "Accent Color…"), CustomizeAccentColor),
             ]),
         ),
         MenuItem::submenu(Menu::new(tr("界面缩放", "Interface Scale")).items([
@@ -726,6 +729,9 @@ impl DesktopView {
         }))
         .on_action(cx.listener(|view, _: &SetThemeDark, window, cx| {
             view.set_theme(ThemePreference::Dark, window, cx);
+        }))
+        .on_action(cx.listener(|view, _: &CustomizeAccentColor, window, cx| {
+            view.open_accent_color_settings(window, cx);
         }))
         .on_action(cx.listener(|view, _: &SetLangSystem, _, cx| {
             view.set_language(LanguagePreference::System, cx);

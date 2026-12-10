@@ -17,7 +17,7 @@ use crate::code_style::{
     CodeLineHeight, CodeStyleSnapshot, DEFAULT_CODE_FONT_SIZE, DEFAULT_CODE_FONT_WEIGHT,
     DEFAULT_TAB_SIZE, normalize_code_font_size, normalize_tab_size,
 };
-use crate::theme::ThemePreference;
+use crate::theme::{AccentColor, ThemePreference};
 
 /// Active display locale.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -392,6 +392,7 @@ pub fn normalize_commit_details_bottom_height(raw: u16) -> u16 {
 pub struct AppPreferences {
     pub language: LanguagePreference,
     pub theme: ThemePreference,
+    pub accent_color: AccentColor,
     pub ui_scale: u16,
     /// 全局代码字号（px，范围 10..=22，默认 13）。
     pub code_font_size: u16,
@@ -489,6 +490,7 @@ impl Default for AppPreferences {
         Self {
             language: LanguagePreference::System,
             theme: ThemePreference::System,
+            accent_color: AccentColor::Default,
             ui_scale: 100,
             code_font_size: DEFAULT_CODE_FONT_SIZE,
             code_line_height: CodeLineHeight::Default,
@@ -585,6 +587,7 @@ impl AppPreferences {
             match key.trim() {
                 "language" => prefs.language = LanguagePreference::from_key(value),
                 "theme" => prefs.theme = ThemePreference::from_key(value),
+                "accent_color" => prefs.accent_color = AccentColor::from_key(value),
                 "ui_scale" => {
                     if let Ok(parsed) = value.trim().parse::<u16>() {
                         prefs.ui_scale = normalize_ui_scale(parsed);
@@ -769,9 +772,10 @@ impl AppPreferences {
             .collect::<Vec<_>>()
             .join(",");
         let mut content = format!(
-            "language={}\ntheme={}\nui_scale={}\ncode_font_size={}\ncode_line_height={}\ncode_font_family={}\ncode_tab_size={}\ndiff_ignore_whitespace={}\ndiff_show_whitespace={}\neditor_soft_wrap={}\neditor_show_line_numbers={}\neditor_show_git_markers={}\neditor_show_inline_blame={}\npull_strategy={}\nshow_commit_details={}\ncommit_details_position={}\ncommit_details_bottom_height={}\ndiff_side_by_side={}\nshow_branches_panel={}\nshow_branches_drawer={}\nbranches_group_by_dir={}\nbranches_show_tags={}\nbranches_only_favorites={}\nbranches_click_mode={}\nfavorite_branches={}\ncommit_group_by_dir={}\ncommit_staging_view={}\ncommit_review_before={}\ncommit_sign_off={}\ncommit_no_verify={}\ncommit_show_conventional={}\nshow_changes_to_parents={}\nmarkdown_view_mode={}\nmarkdown_show_toc={}\nauto_check_updates={}\nauto_fetch_interval={}\nauto_fetch_scope={}\nlast_update_check_epoch={}\nskipped_update_version={}\ngit_path={}\ndefault_clone_dir={}\nui_font={}\nui_font_weight={}\ncode_font_weight={}\n",
+            "language={}\ntheme={}\naccent_color={}\nui_scale={}\ncode_font_size={}\ncode_line_height={}\ncode_font_family={}\ncode_tab_size={}\ndiff_ignore_whitespace={}\ndiff_show_whitespace={}\neditor_soft_wrap={}\neditor_show_line_numbers={}\neditor_show_git_markers={}\neditor_show_inline_blame={}\npull_strategy={}\nshow_commit_details={}\ncommit_details_position={}\ncommit_details_bottom_height={}\ndiff_side_by_side={}\nshow_branches_panel={}\nshow_branches_drawer={}\nbranches_group_by_dir={}\nbranches_show_tags={}\nbranches_only_favorites={}\nbranches_click_mode={}\nfavorite_branches={}\ncommit_group_by_dir={}\ncommit_staging_view={}\ncommit_review_before={}\ncommit_sign_off={}\ncommit_no_verify={}\ncommit_show_conventional={}\nshow_changes_to_parents={}\nmarkdown_view_mode={}\nmarkdown_show_toc={}\nauto_check_updates={}\nauto_fetch_interval={}\nauto_fetch_scope={}\nlast_update_check_epoch={}\nskipped_update_version={}\ngit_path={}\ndefault_clone_dir={}\nui_font={}\nui_font_weight={}\ncode_font_weight={}\n",
             self.language.as_key(),
             self.theme.as_key(),
+            self.accent_color.as_key(),
             normalize_ui_scale(self.ui_scale),
             normalize_code_font_size(self.code_font_size),
             self.code_line_height.as_key(),
@@ -978,6 +982,7 @@ mod tests {
         let saved = AppPreferences {
             language: LanguagePreference::EnUs,
             theme: ThemePreference::Light,
+            accent_color: AccentColor::Custom(0x7c3aed),
             ui_scale: 110,
             code_font_size: 16,
             code_line_height: CodeLineHeight::Relaxed,

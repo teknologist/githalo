@@ -3916,8 +3916,8 @@ impl DesktopView {
             SettingsSection::Appearance => (
                 tr("外观与语言", "Appearance & language"),
                 tr(
-                    "选择主题、缩放比例与显示语言",
-                    "Choose a theme, interface scale and display language",
+                    "选择主题、强调色、缩放比例与字体",
+                    "Choose a theme, accent color, interface scale and fonts",
                 ),
             ),
             SettingsSection::CodeAndDiff => (
@@ -4273,6 +4273,7 @@ impl DesktopView {
                     }))
                     .into_any_element(),
             ))
+            .child(self.settings_accent_section(cx))
             .child(row(
                 tr("界面缩放", "Interface scale"),
                 div()
@@ -6486,7 +6487,7 @@ fn radio_dot(selected: bool) -> Div {
                 div()
                     .size(px(5.5))
                     .rounded(px(999.))
-                    .bg(rgb(theme().primary_text)),
+                    .bg(rgb(theme().brand_fg)),
             )
         })
 }

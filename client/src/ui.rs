@@ -19,6 +19,7 @@ macro_rules! primary_key {
     };
 }
 
+mod accent_picker;
 mod admin;
 mod app_menu;
 mod branches;
@@ -66,7 +67,7 @@ use githalo::i18n::{
     normalize_commit_details_bottom_height, normalize_ui_scale, tr,
 };
 use githalo::project_files;
-use githalo::theme::{self as app_theme, ThemeMode, ThemePreference};
+use githalo::theme::{self as app_theme, AccentColor, ThemeMode, ThemePreference};
 use githalo::workspace::{
     Action, AutoFetchConfig, DailyAction, GroupId, Panel, StashAction, Workspace, WorktreeId,
     database_path,
@@ -334,6 +335,8 @@ pub struct DesktopView {
     settings_section: admin::SettingsSection,
     pub(super) language_pref: LanguagePreference,
     pub(super) theme_pref: ThemePreference,
+    pub(super) accent_color: AccentColor,
+    accent_picker: accent_picker::AccentPickerState,
     pub(super) ui_scale: u16,
     pub(super) code_font_size: u16,
     pub(super) code_line_height: CodeLineHeight,
@@ -456,6 +459,7 @@ impl DesktopView {
             ThemePreference::Light => ThemeMode::Light,
         };
         app_theme::set_theme(resolved_theme);
+        app_theme::set_accent(prefs.accent_color);
         let ui_scale = normalize_ui_scale(prefs.ui_scale);
         window.set_rem_size(px(16. * (ui_scale as f32 / 100.)));
         code_style::apply_code_style(&prefs.code_style_snapshot());
@@ -601,6 +605,7 @@ impl DesktopView {
         let branches_ui = branches::BranchesPanelUi::new(cx);
         let file_viewer_ui = file_viewer::FileViewerUi::new(window, cx);
         let worktrees_ui = worktrees::WorktreesUi::new(cx);
+        let accent_picker = accent_picker::AccentPickerState::new(prefs.accent_color, window, cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut view = Self {
@@ -654,6 +659,8 @@ impl DesktopView {
             settings_section: admin::SettingsSection::Appearance,
             language_pref: prefs.language,
             theme_pref: prefs.theme,
+            accent_color: prefs.accent_color,
+            accent_picker,
             ui_scale,
             code_font_size: normalize_code_font_size(prefs.code_font_size),
             code_line_height: prefs.code_line_height,
@@ -773,6 +780,7 @@ impl DesktopView {
         let prefs = AppPreferences {
             language: self.language_pref,
             theme: self.theme_pref,
+            accent_color: self.accent_color,
             ui_scale: self.ui_scale,
             code_font_size: normalize_code_font_size(self.code_font_size),
             code_line_height: self.code_line_height,
@@ -1992,6 +2000,9 @@ impl DesktopView {
             return;
         }
         app_theme::set_theme(mode);
+        if self.accent_color == AccentColor::Default {
+            self.accent_picker.sync_from_accent(self.accent_color, cx);
+        }
         self.file_viewer_ui.rehighlight_all(cx);
         self.rehighlight_custom_tabs(cx);
         if let Some((patch, job)) = self.history_details.rehighlight_patch() {

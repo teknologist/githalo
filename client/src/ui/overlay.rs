@@ -2386,7 +2386,7 @@ impl DesktopView {
                                                 .justify_center()
                                                 .text_size(px(10.))
                                                 .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(theme().primary_text))
+                                                .text_color(rgb(theme().brand_fg))
                                                 .when(remove_nested, |box_el| box_el.child("✓")),
                                         )
                                         .child(

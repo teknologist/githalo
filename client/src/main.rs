@@ -15,6 +15,7 @@ fn main() {
     let prefs = AppPreferences::load(&AppPreferences::default_path());
     i18n::apply_preference(prefs.language);
     theme::apply_preference(prefs.theme);
+    theme::set_accent(prefs.accent_color);
     githalo::git_env::apply_settings(&githalo::git_env::GitBinarySettings::from_preferences(
         &prefs,
     ));

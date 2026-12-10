@@ -8,7 +8,7 @@ use crate::ui::{DesktopView, StashSubTab};
 use githalo::branch_ops::RemoteOperation;
 use githalo::code_style::DEFAULT_CODE_FONT_SIZE;
 use githalo::i18n::{CommitDetailsPosition, MarkdownViewMode, tr};
-use githalo::theme::{self as app_theme, ThemePreference};
+use githalo::theme::{self as app_theme, AccentColor, ThemePreference};
 use githalo::workspace::{Action, DailyAction, Panel, WorktreeId};
 use gpui::{Context, Window};
 use std::path::PathBuf;
@@ -51,6 +51,8 @@ pub(super) enum ToolbarAction {
     ToggleMarkdownToc,
     ToggleTheme,
     SetTheme(ThemePreference),
+    CustomizeAccentColor,
+    ResetAccentColor,
     OpenSettings,
     OpenShortcuts,
     CheckForUpdates,
@@ -217,6 +219,10 @@ impl DesktopView {
             }
             ToolbarAction::ToggleTheme => self.toggle_theme(window, cx),
             ToolbarAction::SetTheme(pref) => self.set_theme(pref, window, cx),
+            ToolbarAction::CustomizeAccentColor => self.open_accent_color_settings(window, cx),
+            ToolbarAction::ResetAccentColor => {
+                self.set_accent_color(AccentColor::Default, true, true, window, cx);
+            }
             ToolbarAction::OpenSettings => self.open_settings_dialog(window, cx),
             ToolbarAction::OpenShortcuts => self.open_confirmation(Dialog::Shortcuts, window, cx),
             ToolbarAction::CheckForUpdates => self.open_update_dialog(window, cx),
@@ -571,6 +577,22 @@ pub(super) fn action_rows(
         "Appearance: Follow System",
         "",
     );
+    add(
+        CustomizeAccentColor,
+        Icon::Eye,
+        "自定义界面强调色…",
+        "Customize Accent Color…",
+        "",
+    );
+    if app_theme::current_accent() != AccentColor::Default {
+        add(
+            ResetAccentColor,
+            Icon::Rollback,
+            "恢复默认青绿强调色",
+            "Reset Accent Color to Teal",
+            "",
+        );
+    }
     add(
         ReloadAll,
         Icon::Reload,

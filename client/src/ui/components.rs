@@ -33,6 +33,7 @@ pub(super) struct ThemePalette {
     pub brand_text: u32,
     pub brand_bg: u32,
     pub brand_border: u32,
+    pub brand_fg: u32,
 
     // 主操作按钮
     pub primary_bg: u32,
@@ -163,6 +164,7 @@ pub(super) const DARK_PALETTE: ThemePalette = ThemePalette {
     brand_text: 0x82ead5,
     brand_bg: 0x172e2b,
     brand_border: 0x2d5e56,
+    brand_fg: 0x0f1316,
 
     primary_bg: 0x1e6b5e,
     primary_hover: 0x258070,
@@ -296,6 +298,7 @@ pub(super) const LIGHT_PALETTE: ThemePalette = ThemePalette {
     brand_text: 0x0a7262,
     brand_bg: 0xe0f5f0,
     brand_border: 0x90d9cb,
+    brand_fg: 0xffffff,
 
     primary_bg: 0x0e8674,
     primary_hover: 0x0b7061,
@@ -405,14 +408,58 @@ pub(super) const LIGHT_PALETTE: ThemePalette = ThemePalette {
     md_hr: 0xe2e8f0,
 };
 
-/// 获取当前生效的主题调色板（无锁读取全局主题状态）。
 #[inline]
-pub(super) fn theme() -> &'static ThemePalette {
-    if app_theme::is_light() {
-        &LIGHT_PALETTE
-    } else {
-        &DARK_PALETTE
+pub(super) fn theme() -> ThemePalette {
+    let mode = app_theme::current_theme();
+    let accent = app_theme::current_accent();
+    thread_local! {
+        static CACHE: std::cell::Cell<(app_theme::ThemeMode, app_theme::AccentColor, ThemePalette)> =
+            const {
+                std::cell::Cell::new((
+                    app_theme::ThemeMode::Dark,
+                    app_theme::AccentColor::Default,
+                    DARK_PALETTE,
+                ))
+            };
     }
+    CACHE.with(|cache| {
+        let (cached_mode, cached_accent, cached_palette) = cache.get();
+        if cached_mode == mode && cached_accent == accent {
+            return cached_palette;
+        }
+        let palette = resolve_palette(mode, accent);
+        cache.set((mode, accent, palette));
+        palette
+    })
+}
+
+fn resolve_palette(mode: app_theme::ThemeMode, accent: app_theme::AccentColor) -> ThemePalette {
+    let mut palette = match mode {
+        app_theme::ThemeMode::Light => LIGHT_PALETTE,
+        app_theme::ThemeMode::Dark => DARK_PALETTE,
+    };
+    if let app_theme::AccentColor::Custom(seed) = accent {
+        let tokens = app_theme::derive_accent_tokens(seed, mode);
+        palette.brand = tokens.brand;
+        palette.brand_text = tokens.brand_text;
+        palette.brand_bg = tokens.brand_bg;
+        palette.brand_border = tokens.brand_border;
+        palette.brand_fg = tokens.brand_fg;
+        palette.active = tokens.active;
+        palette.active_border = tokens.active_border;
+        palette.primary_bg = tokens.primary_bg;
+        palette.primary_hover = tokens.primary_hover;
+        palette.primary_border = tokens.primary_border;
+        palette.primary_text = tokens.primary_text;
+        palette.editor_selection_bg = tokens.editor_selection_bg;
+        palette.check_checked_bg = tokens.check_checked_bg;
+        palette.check_checked_border = tokens.check_checked_border;
+        palette.check_checked_fg = tokens.check_checked_fg;
+        palette.badge_repos_active_bg = tokens.badge_repos_active_bg;
+        palette.md_code_inline_fg = tokens.md_code_inline_fg;
+        palette.graph_colors[0] = tokens.graph_primary;
+    }
+    palette
 }
 
 #[derive(Clone, Copy)]

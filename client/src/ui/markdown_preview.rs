@@ -574,7 +574,7 @@ fn render_block(
                     .justify_center()
                     .text_size(px(10.))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(t.primary_text))
+                    .text_color(rgb(t.brand_fg))
                     .child(if *checked { "✓" } else { "" })
                     .into_any_element()
             } else if let Some(num) = ordered_number {
