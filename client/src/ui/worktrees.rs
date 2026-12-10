@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use githalo::git;
 use githalo::i18n::{is_zh, tr};
@@ -937,6 +938,7 @@ impl DesktopView {
             return;
         }
         self.path_prompt_open = true;
+        self.suppress_activation_reload(Duration::from_secs(2));
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -947,6 +949,7 @@ impl DesktopView {
             let result = prompt.await;
             let _ = view.update(cx, |view, cx| {
                 view.path_prompt_open = false;
+                view.suppress_activation_reload(Duration::from_millis(1500));
                 if let Ok(Ok(Some(paths))) = result
                     && let Some(picked) = paths.into_iter().next()
                     && let Some(Overlay::Dialog(Dialog::CreateWorktree(form))) = &mut view.overlay
@@ -1010,7 +1013,7 @@ impl DesktopView {
         {
             return;
         }
-        let path = form.path_input.read(cx).text().trim().to_owned();
+        let path = githalo::platform::repository_path_input(form.path_input.read(cx).text());
         let new_branch = form.new_branch_input.read(cx).text().trim().to_owned();
         let start_ref = form.start_ref_input.read(cx).text().trim().to_owned();
         if path.is_empty() || start_ref.is_empty() {
@@ -1024,6 +1027,7 @@ impl DesktopView {
             cx.notify();
             return;
         }
+        let path = PathBuf::from(path);
         let target = form.target.clone();
         let register = form.register_in_board;
         let switch_after = form.switch_after;
@@ -1031,7 +1035,7 @@ impl DesktopView {
         self.dispatch_repo_op(
             RepoOpAction::AddLinkedWorktree {
                 target,
-                path: PathBuf::from(path),
+                path,
                 new_branch: (!new_branch.is_empty()).then_some(new_branch),
                 commit_or_branch: start_ref,
                 register,

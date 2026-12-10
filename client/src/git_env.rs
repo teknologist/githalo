@@ -5,6 +5,7 @@
 //! - 同时兼容用户填写 Git 安装根目录（如 `/opt/homebrew`、`C:\Program Files\Git`）、
 //!   `bin`/`cmd` 目录或直接指向 `git` / `git.exe` 可执行文件。
 
+use crate::wsl::GitCommandExt as _;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -55,9 +56,18 @@ struct CompiledOverrideEntry {
 }
 
 #[derive(Clone, Debug, Default)]
-struct CompiledGitRouting {
+pub struct CompiledGitRouting {
     default_executable: Option<PathBuf>,
     overrides: Vec<CompiledOverrideEntry>,
+}
+
+impl CompiledGitRouting {
+    pub fn apply(self) {
+        let mut guard = routing_lock()
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner());
+        *guard = self;
+    }
 }
 
 static ROUTING: OnceLock<RwLock<CompiledGitRouting>> = OnceLock::new();
@@ -66,36 +76,57 @@ fn routing_lock() -> &'static RwLock<CompiledGitRouting> {
     ROUTING.get_or_init(|| RwLock::new(CompiledGitRouting::default()))
 }
 
-/// 将用户配置编译并刷新至进程内只读路由快照；仅在启动或设置保存时调用。
+/// Initialize the routing snapshot before serving repository requests.
 pub fn apply_settings(settings: &GitBinarySettings) {
+    compile_settings(settings).apply();
+}
+
+/// Resolve native executables and aliases away from the UI thread.
+pub fn compile_settings(settings: &GitBinarySettings) -> CompiledGitRouting {
     let default_executable = compile_configured_path(&settings.default_git_path);
     let mut overrides = Vec::new();
     for (repo_raw, git_raw) in &settings.repo_git_paths {
-        let repo_trimmed = repo_raw.trim();
-        let Some(executable) = compile_configured_path(git_raw) else {
-            continue;
-        };
-        if repo_trimmed.is_empty() {
+        if repo_raw.trim().is_empty() {
             continue;
         }
-        let expanded_repo = expand_tilde(repo_trimmed);
+        let distro = crate::wsl::distro_for_path(Path::new(repo_raw));
+        let executable = if let Some(distro) = distro {
+            match crate::wsl::resolve_wsl_git_program(distro, git_raw) {
+                Ok(Some(linux_git)) => PathBuf::from(linux_git),
+                _ => continue,
+            }
+        } else {
+            let Some(exe) = compile_configured_path(git_raw) else {
+                continue;
+            };
+            exe
+        };
+        let expanded_repo = expand_tilde(if distro.is_some() {
+            repo_raw
+        } else {
+            repo_raw.trim()
+        });
         let lexical_key = normalize_match_key(&expanded_repo);
         if !lexical_key.is_empty() {
             overrides.push(CompiledOverrideEntry {
                 match_key: lexical_key.clone(),
-                matched_repo_root: repo_trimmed.to_owned(),
+                matched_repo_root: repo_raw.clone(),
                 configured_git_path: git_raw.trim().to_owned(),
                 executable: executable.clone(),
             });
         }
         // 在 macOS `/var` -> `/private/var` 等符号链接目录场景下同时登记真实规范化键，
         // 使热路径零 I/O 词法匹配即可命中。
-        if let Ok(canonical_repo) = fs::canonicalize(&expanded_repo) {
+        // WSL registrations already store the canonical path. Opening the share
+        // here can start a stopped distribution just to compile preferences.
+        if distro.is_none()
+            && let Ok(canonical_repo) = fs::canonicalize(&expanded_repo)
+        {
             let canonical_key = normalize_match_key(&canonical_repo);
             if !canonical_key.is_empty() && canonical_key != lexical_key {
                 overrides.push(CompiledOverrideEntry {
                     match_key: canonical_key,
-                    matched_repo_root: repo_trimmed.to_owned(),
+                    matched_repo_root: repo_raw.clone(),
                     configured_git_path: git_raw.trim().to_owned(),
                     executable,
                 });
@@ -110,13 +141,10 @@ pub fn apply_settings(settings: &GitBinarySettings) {
             .then_with(|| a.matched_repo_root.cmp(&b.matched_repo_root))
     });
 
-    let mut guard = routing_lock()
-        .write()
-        .unwrap_or_else(|poison| poison.into_inner());
-    *guard = CompiledGitRouting {
+    CompiledGitRouting {
         default_executable,
         overrides,
-    };
+    }
 }
 
 /// 仅供集成测试使用：仅重置特定测试仓库的覆盖条目，保留其他条目以免干扰并发测试。
@@ -159,40 +187,113 @@ pub fn set_test_repo_override(repo_root: &Path, git_path: Option<&Path>) {
     }
 }
 
-/// 根据仓库路径选择匹配的 Git 可执行文件并构建隐藏窗口的 [`Command`]。
-pub(crate) fn command_for_path(path: Option<&Path>) -> Command {
-    let resolved = resolve_from_cache(path);
-    match resolved {
-        Some(exe) => {
-            let mut cmd = crate::platform::background_command(&exe);
-            prepend_exe_dir_to_path(&mut cmd, &exe);
-            cmd
-        }
-        None => crate::platform::background_command("git"),
-    }
+/// 解析后的 Git 命令执行目标（供单测与路由复用）。
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ResolvedGitTarget {
+    Native(Option<PathBuf>),
+    Wsl {
+        distro: String,
+        program: Option<String>,
+    },
 }
 
-/// 查询仓库路径是否命中直接配置或继承父仓库的 Git 覆盖（供设置弹窗展示继承关系）。
-pub fn effective_override_for(path: &Path) -> Option<EffectiveGitOverride> {
-    let query_key = normalize_match_key(path);
-    let canonical_key = fs::canonicalize(path).ok().map(|p| normalize_match_key(&p));
+#[cfg(any(windows, test))]
+fn resolve_git_target_from(routing: &CompiledGitRouting, path: Option<&Path>) -> ResolvedGitTarget {
+    if let Some(target_path) = path
+        && let Some(distro) = crate::wsl::distro_for_path(target_path)
+    {
+        // WSL2 仓库绝不继承 Windows 全局 default_executable（如 git.exe），
+        // 仅应用针对该 WSL 仓库或父目录显式配置的 Linux Git 覆盖。
+        let override_prog = if routing.overrides.is_empty() {
+            None
+        } else {
+            let key = normalize_match_key(target_path);
+            find_matching_override(&routing.overrides, &key)
+                .map(|hit| hit.executable.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+        };
+        return ResolvedGitTarget::Wsl {
+            distro: distro.to_owned(),
+            program: override_prog,
+        };
+    }
+    let resolved = path
+        .filter(|_| !routing.overrides.is_empty())
+        .and_then(|target_path| {
+            let key = normalize_match_key(target_path);
+            find_matching_override(&routing.overrides, &key).map(|hit| hit.executable.clone())
+        })
+        .or_else(|| routing.default_executable.clone());
+    ResolvedGitTarget::Native(resolved)
+}
+
+#[cfg(windows)]
+fn resolve_git_target(path: Option<&Path>) -> ResolvedGitTarget {
     let guard = routing_lock()
         .read()
         .unwrap_or_else(|poison| poison.into_inner());
-    let matched = find_matching_override(&guard.overrides, &query_key).or_else(|| {
-        canonical_key
-            .as_deref()
-            .and_then(|key| find_matching_override(&guard.overrides, key))
-    })?;
-    let inherited = matched.match_key != query_key
-        && canonical_key
-            .as_deref()
-            .is_none_or(|ck| matched.match_key != ck);
+    resolve_git_target_from(&guard, path)
+}
+
+/// 根据仓库路径选择匹配的 Git 可执行文件并构建隐藏窗口的 [`Command`]。
+///
+/// 在 Windows 上，当 `path` 指向 WSL2 发行版（`\\wsl.localhost\<distro>\...` / `\\wsl$\<distro>\...`）时，
+/// 自动通过 `wsl.exe -d <distro> --cd / --exec <git>` 在发行版内原生执行 Git。
+pub(crate) fn command_for_path(path: Option<&Path>) -> Command {
+    #[cfg(windows)]
+    let resolved = match resolve_git_target(path) {
+        ResolvedGitTarget::Wsl { distro, program } => {
+            return crate::wsl::wsl_git_command(&distro, program.as_deref());
+        }
+        ResolvedGitTarget::Native(exe) => exe,
+    };
+    #[cfg(not(windows))]
+    let resolved = resolve_from_cache(path);
+
+    match resolved {
+        Some(exe) => {
+            let mut cmd = crate::platform::background_command(&exe);
+            apply_git_path(&mut cmd, exe.parent());
+            cmd
+        }
+        None => {
+            let mut cmd = crate::platform::background_command("git");
+            apply_git_path(&mut cmd, None);
+            cmd
+        }
+    }
+}
+
+/// Look up a registered worktree's override without touching the filesystem.
+pub fn effective_override_for(path: &Path) -> Option<EffectiveGitOverride> {
+    let guard = routing_lock()
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if guard.overrides.is_empty() {
+        return None;
+    }
+    let query_key = normalize_match_key(path);
+    let matched = find_matching_override(&guard.overrides, &query_key)?;
     Some(EffectiveGitOverride {
         matched_repo_root: matched.matched_repo_root.clone(),
         configured_git_path: matched.configured_git_path.clone(),
-        inherited,
+        inherited: matched.match_key != query_key,
     })
+}
+
+/// Return the preference keys for explicit overrides of this registered root.
+pub fn explicit_override_roots(path: &Path) -> Vec<String> {
+    let query_key = normalize_match_key(path);
+    let guard = routing_lock()
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner());
+    guard
+        .overrides
+        .iter()
+        .filter(|entry| entry.match_key == query_key)
+        .map(|entry| entry.matched_repo_root.clone())
+        .collect()
 }
 
 /// 解析用户输入的 Git 安装目录或可执行文件路径。
@@ -262,14 +363,28 @@ pub fn resolve_git_executable(raw: &str) -> Result<Option<PathBuf>, String> {
 
 /// 在后台线程中解析并执行 `<git> --version` 校验，绝不在 UI 主线程调用。
 pub fn probe_git_executable(raw: &str) -> Result<GitProbeResult, String> {
+    probe_git_executable_for_repo(None, raw)
+}
+
+/// 面向全局或特定仓库（含 Windows WSL2 仓库）异步探测 Git 版本。
+///
+/// 当 `repo_root` 位于 WSL2 发行版时，留空将自动探测该发行版内的默认 `git`，
+/// 填写 Linux 路径或同发行版 UNC 路径则在对应发行版内执行 `--version` 校验。
+pub fn probe_git_executable_for_repo(
+    repo_root: Option<&Path>,
+    raw: &str,
+) -> Result<GitProbeResult, String> {
+    if let Some(distro) = repo_root.and_then(crate::wsl::distro_for_path) {
+        return probe_wsl_git_executable(distro, raw);
+    }
+
     let resolved = resolve_git_executable(raw)?;
     let is_system_default = resolved.is_none();
     let program = resolved.clone().unwrap_or_else(|| PathBuf::from("git"));
 
     let mut cmd = crate::platform::background_command(&program);
-    if !is_system_default {
-        prepend_exe_dir_to_path(&mut cmd, &program);
-    }
+    let prepend_dir = (!is_system_default).then(|| program.parent()).flatten();
+    apply_git_path(&mut cmd, prepend_dir);
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS", "")
@@ -278,7 +393,7 @@ pub fn probe_git_executable(raw: &str) -> Result<GitProbeResult, String> {
         .stdin(Stdio::null())
         .arg("--version");
 
-    let output = cmd.output().map_err(|err| {
+    let output = cmd.git_output().map_err(|err| {
         if crate::i18n::is_zh() {
             if is_zh() {
                 format!("无法执行 Git（{err}）")
@@ -339,6 +454,73 @@ pub fn probe_git_executable(raw: &str) -> Result<GitProbeResult, String> {
     })
 }
 
+fn probe_wsl_git_executable(distro: &str, raw: &str) -> Result<GitProbeResult, String> {
+    let resolved = crate::wsl::resolve_wsl_git_program(distro, raw)?;
+    let is_system_default = resolved.is_none();
+    let program = resolved.unwrap_or_else(|| "git".to_owned());
+
+    let mut cmd = crate::wsl::wsl_git_command(distro, Some(&program));
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .arg("--version");
+
+    let mut output = cmd.git_output().map_err(|err| {
+        if crate::i18n::is_zh() {
+            format!("无法在 WSL2（{distro}）中执行 Git（{err}）")
+        } else {
+            format!("Failed to execute Git in WSL2 ({distro}) ({err})")
+        }
+    })?;
+    crate::wsl::normalize_failure_output(&mut output);
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            if crate::i18n::is_zh() {
+                format!("WSL2（{distro}）中运行 {program} --version 失败")
+            } else {
+                format!("Running {program} --version failed in WSL2 ({distro})")
+            }
+        } else if crate::i18n::is_zh() {
+            format!("WSL2（{distro}）运行 Git 失败（{detail}）")
+        } else {
+            format!("Git execution failed in WSL2 ({distro}) ({detail})")
+        });
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let version_line = stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_owned();
+    if !version_line.to_ascii_lowercase().contains("git version") {
+        return Err(if crate::i18n::is_zh() {
+            format!("WSL2（{distro}）中该程序未返回有效的 Git 版本信息（输出：{version_line}）")
+        } else {
+            format!(
+                "Executable in WSL2 ({distro}) did not report a valid Git version ({version_line})"
+            )
+        });
+    }
+
+    let located = if is_system_default {
+        crate::wsl::locate_wsl_git(distro, &program).unwrap_or(program)
+    } else {
+        program
+    };
+
+    Ok(GitProbeResult {
+        executable: PathBuf::from(located),
+        version_line,
+        is_system_default,
+    })
+}
+
 fn compile_configured_path(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -352,6 +534,7 @@ fn compile_configured_path(raw: &str) -> Option<PathBuf> {
     }
 }
 
+#[cfg(not(windows))]
 fn resolve_from_cache(path: Option<&Path>) -> Option<PathBuf> {
     let guard = routing_lock()
         .read()
@@ -382,6 +565,19 @@ fn find_matching_override<'a>(
 }
 
 fn normalize_match_key(path: &Path) -> Vec<OsString> {
+    // 统一 WSL2 各种 UNC 变体（`\\wsl.localhost`、`\\wsl$`、`\\?\UNC\wsl.localhost`）为稳定匹配键，
+    // 保证同一发行版内的父目录继承与项目覆盖不受 UNC 前缀差异影响。
+    if let Some(wsl) = crate::wsl::parse_wsl_path(path) {
+        let mut parts = vec![
+            OsString::from("__wsl__"),
+            OsString::from(wsl.distro.to_ascii_lowercase()),
+        ];
+        for seg in wsl.linux_path.split('/').filter(|s| !s.is_empty()) {
+            parts.push(OsString::from(seg));
+        }
+        return parts;
+    }
+
     let mut parts: Vec<OsString> = Vec::new();
     for component in path.components() {
         match component {
@@ -500,32 +696,104 @@ fn validate_executable_file(path: &Path, meta: &fs::Metadata) -> Result<(), Stri
     Ok(())
 }
 
-fn prepend_exe_dir_to_path(cmd: &mut Command, exe: &Path) {
-    let Some(dir) = exe.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        return;
-    };
-    let existing = std::env::var_os("PATH");
-    let mut paths = Vec::new();
-    paths.push(dir.to_path_buf());
-    if let Some(ref current) = existing {
+static FALLBACK_PATH_DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+#[cfg(unix)]
+const DEFAULT_UNIX_EXEC_PATH: &str = if cfg!(target_env = "musl") {
+    "/usr/local/bin:/bin:/usr/bin"
+} else if cfg!(target_env = "gnu") {
+    "/bin:/usr/bin"
+} else {
+    "/usr/bin:/bin"
+};
+
+/// 返回平台常见的补充工具目录（仅探测一次并过滤实际存在的目录），
+/// 解决 macOS / Linux GUI 进程继承精简 `PATH` 导致找不到 `git-lfs` 等子工具的问题。
+fn fallback_path_dirs() -> &'static [PathBuf] {
+    FALLBACK_PATH_DIRS
+        .get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            let mut candidates: Vec<PathBuf> = [
+                "/opt/homebrew/bin",
+                "/opt/homebrew/sbin",
+                "/usr/local/bin",
+                "/usr/local/sbin",
+                "/opt/local/bin",
+                "/opt/local/sbin",
+            ]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let mut candidates: Vec<PathBuf> = vec![PathBuf::from("/usr/local/bin")];
+
+            #[cfg(unix)]
+            if let Some(home) = dirs::home_dir() {
+                candidates.push(home.join(".local/bin"));
+            }
+
+            #[cfg(not(unix))]
+            let candidates: Vec<PathBuf> = Vec::new();
+
+            candidates.into_iter().filter(|dir| dir.is_dir()).collect()
+        })
+        .as_slice()
+}
+
+/// 构造子进程 `PATH`：优先前置显式 Git 所在目录，保留现有 `PATH` 顺序，
+/// 并在末尾补充缺失的平台工具目录；若无需变更则返回 `None`。
+fn build_git_path(
+    existing: Option<&OsStr>,
+    prepend_dir: Option<&Path>,
+    fallback_dirs: &[PathBuf],
+) -> Option<OsString> {
+    // 显式写入子进程 PATH 会覆盖 execvp 在 PATH 缺失时的默认搜索路径。
+    #[cfg(unix)]
+    let existing = existing.or(Some(OsStr::new(DEFAULT_UNIX_EXEC_PATH)));
+
+    let prepend = prepend_dir.filter(|p| !p.as_os_str().is_empty());
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut changed = false;
+
+    if let Some(dir) = prepend {
+        paths.push(dir.to_path_buf());
+        changed = true;
+    }
+
+    if let Some(current) = existing {
         for item in std::env::split_paths(current) {
-            if item != dir {
+            if !item.as_os_str().is_empty() && !paths.iter().any(|seen| seen == &item) {
                 paths.push(item);
             }
         }
     }
-    if let Ok(joined) = std::env::join_paths(paths) {
+
+    for dir in fallback_dirs {
+        if !dir.as_os_str().is_empty() && !paths.iter().any(|seen| seen == dir) {
+            paths.push(dir.clone());
+            changed = true;
+        }
+    }
+
+    if !changed {
+        return None;
+    }
+    std::env::join_paths(paths).ok()
+}
+
+fn apply_git_path(cmd: &mut Command, prepend_dir: Option<&Path>) {
+    let existing = std::env::var_os("PATH");
+    if let Some(joined) = build_git_path(existing.as_deref(), prepend_dir, fallback_path_dirs()) {
         cmd.env("PATH", joined);
     }
 }
 
 fn locate_system_git() -> Option<PathBuf> {
     let locator = if cfg!(windows) { "where" } else { "which" };
-    let output = crate::platform::background_command(locator)
-        .arg("git")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let mut cmd = crate::platform::background_command(locator);
+    apply_git_path(&mut cmd, None);
+    let output = cmd.arg("git").stdin(Stdio::null()).git_output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -643,6 +911,156 @@ mod tests {
             res.version_line
                 .to_ascii_lowercase()
                 .contains("git version")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_git_path_keeps_default_search_paths_when_path_is_unset() {
+        let fallback = PathBuf::from("/example/helpers/bin");
+        let augmented = build_git_path(None, None, std::slice::from_ref(&fallback)).unwrap();
+        let paths: Vec<_> = std::env::split_paths(&augmented).collect();
+        let (last, system_dirs) = paths.split_last().unwrap();
+
+        assert_eq!(last, &fallback);
+        assert!(
+            system_dirs.contains(&PathBuf::from("/usr/bin")),
+            "{paths:?}"
+        );
+        assert!(system_dirs.contains(&PathBuf::from("/bin")), "{paths:?}");
+        assert!(build_git_path(None, None, &[]).is_none());
+    }
+
+    #[test]
+    fn build_git_path_appends_missing_fallbacks_without_overriding_existing_order() {
+        let existing = std::env::join_paths([Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        let fallbacks = vec![
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+        ];
+
+        // 默认系统 Git：保留原 PATH 顺序，仅在末尾追加缺失的平台工具目录（如 Homebrew）。
+        let augmented = build_git_path(Some(&existing), None, &fallbacks).unwrap();
+        let parts: Vec<PathBuf> = std::env::split_paths(&augmented).collect();
+        assert_eq!(
+            parts,
+            vec![
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ]
+        );
+
+        // 所有补充目录均已存在且无前置目录时返回 None，避免重复覆盖 PATH。
+        assert!(build_git_path(Some(&augmented), None, &fallbacks).is_none());
+
+        // 指定自定义 Git 目录时前置该目录，同时仍保留补充目录。
+        let with_prepend = build_git_path(
+            Some(&existing),
+            Some(Path::new("/custom/git/bin")),
+            &fallbacks,
+        )
+        .unwrap();
+        let parts: Vec<PathBuf> = std::env::split_paths(&with_prepend).collect();
+        assert_eq!(
+            parts,
+            vec![
+                PathBuf::from("/custom/git/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ]
+        );
+    }
+
+    #[test]
+    fn wsl_routing_isolates_windows_global_git_and_matches_across_unc_styles() {
+        let mut overrides = vec![
+            CompiledOverrideEntry {
+                match_key: normalize_match_key(Path::new(r"\\wsl.localhost\Ubuntu\home\alice\ws")),
+                matched_repo_root: r"\\wsl.localhost\Ubuntu\home\alice\ws".to_owned(),
+                configured_git_path: "/usr/local/bin/git".to_owned(),
+                executable: PathBuf::from("/usr/local/bin/git"),
+            },
+            CompiledOverrideEntry {
+                match_key: normalize_match_key(Path::new(
+                    r"\\wsl.localhost\Ubuntu\home\alice\ws\special",
+                )),
+                matched_repo_root: r"\\wsl.localhost\Ubuntu\home\alice\ws\special".to_owned(),
+                configured_git_path: "/opt/git/bin/git".to_owned(),
+                executable: PathBuf::from("/opt/git/bin/git"),
+            },
+        ];
+        overrides.sort_by_key(|a| std::cmp::Reverse(a.match_key.len()));
+
+        let routing = CompiledGitRouting {
+            default_executable: Some(PathBuf::from(r"C:\Program Files\Git\cmd\git.exe")),
+            overrides,
+        };
+
+        // 未配置覆盖的 WSL 仓库绝不继承 Windows 全局 git.exe，而是自动使用发行版默认 git。
+        assert_eq!(
+            resolve_git_target_from(&routing, Some(Path::new(r"\\wsl.localhost\Debian\srv\app")),),
+            ResolvedGitTarget::Wsl {
+                distro: "Debian".to_owned(),
+                program: None,
+            }
+        );
+
+        // 通过 `\\?\UNC\wsl$\Ubuntu\...` 访问时也能命中 `\\wsl.localhost\Ubuntu\...` 登记的父目录覆盖。
+        assert_eq!(
+            resolve_git_target_from(
+                &routing,
+                Some(Path::new(r"\\?\UNC\wsl$\Ubuntu\home\alice\ws\pkg-a")),
+            ),
+            ResolvedGitTarget::Wsl {
+                distro: "Ubuntu".to_owned(),
+                program: Some("/usr/local/bin/git".to_owned()),
+            }
+        );
+
+        // 最深子目录覆盖优先于父目录覆盖。
+        assert_eq!(
+            resolve_git_target_from(
+                &routing,
+                Some(Path::new(r"\\wsl.localhost\Ubuntu\home\alice\ws\special")),
+            ),
+            ResolvedGitTarget::Wsl {
+                distro: "Ubuntu".to_owned(),
+                program: Some("/opt/git/bin/git".to_owned()),
+            }
+        );
+
+        // 普通 Windows 仓库仍然正常继承全局 default_executable。
+        assert_eq!(
+            resolve_git_target_from(&routing, Some(Path::new(r"D:\code\normal-repo"))),
+            ResolvedGitTarget::Native(Some(PathBuf::from(r"C:\Program Files\Git\cmd\git.exe")))
+        );
+    }
+
+    #[test]
+    fn wsl_settings_keep_whitespace_significant_in_repository_keys() {
+        let repo = r"\\?\UNC\wsl.localhost\Ubuntu\home\alice\repo ";
+        let routing = compile_settings(&GitBinarySettings {
+            repo_git_paths: BTreeMap::from([(repo.to_owned(), "/opt/git/bin/git".to_owned())]),
+            ..GitBinarySettings::default()
+        });
+        assert_eq!(
+            resolve_git_target_from(&routing, Some(Path::new(r"\\wsl$\Ubuntu\home\alice\repo "))),
+            ResolvedGitTarget::Wsl {
+                distro: "Ubuntu".to_owned(),
+                program: Some("/opt/git/bin/git".to_owned()),
+            }
+        );
+        assert_eq!(
+            resolve_git_target_from(&routing, Some(Path::new(r"\\wsl$\Ubuntu\home\alice\repo"))),
+            ResolvedGitTarget::Wsl {
+                distro: "Ubuntu".to_owned(),
+                program: None,
+            }
         );
     }
 }

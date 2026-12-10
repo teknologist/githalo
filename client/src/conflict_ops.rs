@@ -1,5 +1,6 @@
 //! Three-way conflict inspection & resolution, working-tree file rollback, and commit amend.
 
+use crate::wsl::GitCommandExt as _;
 use std::{
     collections::BTreeSet,
     ffi::OsString,
@@ -972,7 +973,13 @@ impl Checkout {
         theirs: &[u8],
         yours_first: bool,
     ) -> Result<Vec<u8>, String> {
-        let tmp = tempfile::tempdir().map_err(|e| {
+        let root = &self.worktree.root;
+        let tmp = if cfg!(windows) && crate::wsl::is_wsl_path(root) {
+            tempfile::tempdir_in(&self.identity.git_dir)
+        } else {
+            tempfile::tempdir()
+        }
+        .map_err(|e| {
             if is_zh() {
                 format!("无法创建合并临时目录（{e}）")
             } else {
@@ -1023,9 +1030,9 @@ impl Checkout {
                 "-L",
                 "__GITHALO_CONFLICT_THEIRS__",
             ])
-            .arg(&yours_p)
-            .arg(&base_p)
-            .arg(&theirs_p))?;
+            .arg(crate::platform::git_path_for(root, &yours_p))
+            .arg(crate::platform::git_path_for(root, &base_p))
+            .arg(crate::platform::git_path_for(root, &theirs_p)))?;
         // `git merge-file` exits 0 on clean merge and 1..=127 on conflict count; >127 or negative is error.
         let code = out.status.code().unwrap_or(-1);
         if !(0..=127).contains(&code) {
@@ -1128,7 +1135,7 @@ impl Checkout {
             .args(["cat-file", "blob", oid])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
+            .git_spawn()
             .map_err(|e| {
                 if is_zh() {
                     format!("无法读取 Git 对象内容（{e}）")
@@ -1313,7 +1320,7 @@ fn run_with_stdin(cmd: &mut Command, input: &[u8], label: &str) -> Result<Output
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .git_spawn()
         .map_err(|e| {
             if is_zh() {
                 format!("无法启动 {label}（{e}）")

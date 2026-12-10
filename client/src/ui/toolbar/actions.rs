@@ -6,6 +6,7 @@ use crate::ui::file_viewer::{ProjectEntryFormKind, reveal_in_file_manager};
 use crate::ui::overlay::{Dialog, PathOperation};
 use crate::ui::{DesktopView, StashSubTab};
 use githalo::branch_ops::RemoteOperation;
+use githalo::code_style::DEFAULT_CODE_FONT_SIZE;
 use githalo::i18n::{CommitDetailsPosition, MarkdownViewMode, tr};
 use githalo::theme::{self as app_theme, ThemePreference};
 use githalo::workspace::{Action, DailyAction, Panel, WorktreeId};
@@ -40,6 +41,12 @@ pub(super) enum ToolbarAction {
     ToggleCommitDetails,
     ToggleCommitDetailsPosition,
     ToggleDiffMode,
+    ToggleDiffIgnoreWhitespace,
+    ToggleDiffShowWhitespace,
+    CodeFontIncrease,
+    CodeFontDecrease,
+    CodeFontReset,
+    OpenCodeDiffSettings,
     SetMarkdownViewMode(MarkdownViewMode),
     ToggleMarkdownToc,
     ToggleTheme,
@@ -183,6 +190,24 @@ impl DesktopView {
             }
             ToolbarAction::ToggleDiffMode => {
                 self.set_diff_side_by_side(!self.diff_side_by_side, cx);
+            }
+            ToolbarAction::ToggleDiffIgnoreWhitespace => {
+                self.set_diff_ignore_whitespace(!self.diff_ignore_whitespace, cx);
+            }
+            ToolbarAction::ToggleDiffShowWhitespace => {
+                self.set_diff_show_whitespace(!self.diff_show_whitespace, cx);
+            }
+            ToolbarAction::CodeFontIncrease => {
+                self.step_code_font_size(1, cx);
+            }
+            ToolbarAction::CodeFontDecrease => {
+                self.step_code_font_size(-1, cx);
+            }
+            ToolbarAction::CodeFontReset => {
+                self.set_code_font_size(DEFAULT_CODE_FONT_SIZE, cx);
+            }
+            ToolbarAction::OpenCodeDiffSettings => {
+                self.open_code_diff_settings_dialog(window, cx);
             }
             ToolbarAction::SetMarkdownViewMode(mode) => {
                 self.set_markdown_view_mode(mode, window, cx);
@@ -450,6 +475,48 @@ pub(super) fn action_rows(
         Icon::Compare,
         "切换并排 / 统一 Diff 视图",
         "Toggle Split / Unified Diff",
+        "",
+    );
+    add(
+        ToggleDiffIgnoreWhitespace,
+        Icon::Compare,
+        "切换 Diff 忽略空白字符变更",
+        "Toggle Ignore Whitespace Changes in Diff",
+        "",
+    );
+    add(
+        ToggleDiffShowWhitespace,
+        Icon::Eye,
+        "切换显示空白字符（空格 / Tab / 行尾空白）",
+        "Toggle Show Whitespace Characters",
+        "",
+    );
+    add(
+        CodeFontIncrease,
+        Icon::Add,
+        "增大代码字号",
+        "Increase Code Font Size",
+        key_label("⌥⌘=", "Ctrl+Alt+="),
+    );
+    add(
+        CodeFontDecrease,
+        Icon::Minus,
+        "减小代码字号",
+        "Decrease Code Font Size",
+        key_label("⌥⌘-", "Ctrl+Alt+-"),
+    );
+    add(
+        CodeFontReset,
+        Icon::Refresh,
+        "重置代码字号为默认 (13px)",
+        "Reset Code Font Size (13px)",
+        key_label("⌥⌘0", "Ctrl+Alt+0"),
+    );
+    add(
+        OpenCodeDiffSettings,
+        Icon::Settings,
+        "打开代码与差异设置…",
+        "Code & Diff Settings…",
         "",
     );
     add(

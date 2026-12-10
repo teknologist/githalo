@@ -1,8 +1,7 @@
 use githalo::theme as app_theme;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, ElementId, FontWeight, Hsla, PathBuilder, Pixels, Point,
-    Role, SharedString, Stateful, Window, canvas, div, fill, point, prelude::*, px, rems, rgb,
-    size,
+    Role, SharedString, Stateful, Window, canvas, div, point, prelude::*, px, rems, rgb, size,
 };
 
 /// 完整语义化主题调色板，覆盖深色（冷石板暗色）与浅色（冷白石板）双套视觉体系。
@@ -107,6 +106,8 @@ pub(super) struct ThemePalette {
     pub editor_blame_author: u32,
     pub editor_blame_palette: [u32; 6],
     pub scrollbar_thumb_rgba: u32,
+    pub code_whitespace_rgba: u32,
+    pub code_trailing_ws_rgba: u32,
 
     // 提交图谱与作者头像
     pub graph_colors: [u32; 8],
@@ -230,6 +231,8 @@ pub(super) const DARK_PALETTE: ThemePalette = ThemePalette {
     editor_blame_author: 0xb7bdc8,
     editor_blame_palette: [0x4c8dff, 0x4391c9, 0x3b8698, 0x5a73b8, 0x4d6b7d, 0x435368],
     scrollbar_thumb_rgba: 0x8e96a844,
+    code_whitespace_rgba: 0x8c95a848,
+    code_trailing_ws_rgba: 0xe89b5238,
 
     graph_colors: [
         0x5ed6be, // 品牌青绿（主干）
@@ -361,6 +364,8 @@ pub(super) const LIGHT_PALETTE: ThemePalette = ThemePalette {
     editor_blame_author: 0x4a5568,
     editor_blame_palette: [0x2563eb, 0x0284c7, 0x0d9488, 0x4f46e5, 0x64748b, 0x94a3b8],
     scrollbar_thumb_rgba: 0x4755693d,
+    code_whitespace_rgba: 0x5a647848,
+    code_trailing_ws_rgba: 0xd96b272e,
 
     graph_colors: [
         0x0f9d88, // 翡翠青绿（主干）
@@ -427,6 +432,7 @@ pub(super) enum Icon {
     DiffApplyRight,
     DiffRevert,
     Download,
+    DownloadTray,
     ExpandAll,
     Eye,
     File,
@@ -436,7 +442,6 @@ pub(super) enum Icon {
     HistoryClock,
     ListTree,
     Maximize,
-    Minimize,
     Minus,
     More,
     PanelBottom,
@@ -580,6 +585,12 @@ fn icon_canvas(kind: Icon, color: u32, base_stroke: f32) -> gpui::Canvas<()> {
                     draw(&[(4.5, 9.), (8., 12.6), (11.5, 9.)]);
                     &[]
                 }
+                Icon::DownloadTray => {
+                    draw(&[(8., 2.5), (8., 10.2)]);
+                    draw(&[(5., 7.3), (8., 10.3), (11., 7.3)]);
+                    draw(&[(2.8, 10.5), (2.8, 13.0), (13.2, 13.0), (13.2, 10.5)]);
+                    &[]
+                }
                 Icon::Upload => {
                     draw(&[(8., 13.2), (8., 3.5)]);
                     draw(&[(4.5, 7.), (8., 3.4), (11.5, 7.)]);
@@ -631,13 +642,6 @@ fn icon_canvas(kind: Icon, color: u32, base_stroke: f32) -> gpui::Canvas<()> {
                     draw(&[(13.2, 2.8), (9.0, 7.0)]);
                     draw(&[(6.8, 13.2), (2.8, 13.2), (2.8, 9.2)]);
                     draw(&[(2.8, 13.2), (7.0, 9.0)]);
-                    &[]
-                }
-                Icon::Minimize => {
-                    draw(&[(9.2, 2.8), (9.2, 6.8), (13.2, 6.8)]);
-                    draw(&[(9.2, 6.8), (13.5, 2.5)]);
-                    draw(&[(6.8, 13.2), (6.8, 9.2), (2.8, 9.2)]);
-                    draw(&[(6.8, 9.2), (2.5, 13.5)]);
                     &[]
                 }
                 Icon::Minus => {
@@ -1267,13 +1271,6 @@ impl Render for Tooltip {
 pub(super) fn tooltip(content: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
     let content: SharedString = content.into();
     move |_, cx| cx.new(|_| Tooltip(content.clone())).into()
-}
-
-pub(super) fn gutter_line(window: &mut Window, x: Pixels, top: Pixels, height: Pixels, color: u32) {
-    window.paint_quad(fill(
-        Bounds::new(point(x, top), size(px(1.6), height)),
-        rgb(color),
-    ));
 }
 
 pub(super) fn optional_icon(kind: Option<Icon>, color: u32) -> AnyElement {

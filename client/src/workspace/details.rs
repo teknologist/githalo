@@ -420,7 +420,10 @@ impl Workspace {
             self.diff = None;
         }
         self.diff_loading = true;
-        let full_context = self.diff_full_context;
+        let options = history::DiffQueryOptions {
+            full_context: self.diff_full_context,
+            ignore_whitespace: self.diff_ignore_whitespace,
+        };
         let tag = self.next_id();
         self.patch_request = tag;
         self.latest_patch_request.store(tag, Ordering::Relaxed);
@@ -431,12 +434,7 @@ impl Workspace {
             }
             Event::Patch(
                 tag,
-                history::file_diff_for_commits_with_context(
-                    &target.root,
-                    &oids,
-                    &file,
-                    full_context,
-                ),
+                history::file_diff_for_commits_with_options(&target.root, &oids, &file, options),
             )
         });
     }
@@ -465,7 +463,10 @@ impl Workspace {
             self.diff = None;
         }
         self.diff_loading = true;
-        let full_context = self.diff_full_context;
+        let options = history::DiffQueryOptions {
+            full_context: self.diff_full_context,
+            ignore_whitespace: self.diff_ignore_whitespace,
+        };
         let tag = self.next_id();
         self.patch_request = tag;
         self.latest_patch_request.store(tag, Ordering::Relaxed);
@@ -477,12 +478,12 @@ impl Workspace {
             }
             Event::Patch(
                 tag,
-                history::file_diff_to_parent_with_context(
+                history::file_diff_to_parent_with_options(
                     &target.root,
                     &parent,
                     &oid,
                     &file,
-                    full_context,
+                    options,
                 ),
             )
         });

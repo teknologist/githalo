@@ -417,7 +417,10 @@ fn verify_assumed_paths(identity: &CheckoutIdentity) -> Result<(), String> {
     let command = || {
         let mut command = identity.command();
         command
-            .env("GIT_INDEX_FILE", crate::platform::git_path(&index))
+            .env(
+                "GIT_INDEX_FILE",
+                crate::platform::git_path_for(&identity.worktree.root, &index),
+            )
             .args([
                 "-c",
                 "core.splitIndex=false",

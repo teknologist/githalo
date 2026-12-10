@@ -166,6 +166,41 @@ impl FileViewerUi {
         }
     }
 
+    pub(super) fn invalidate_editor_layouts(&self, cx: &mut Context<DesktopView>) {
+        for editor in self.editors.values() {
+            editor.update(cx, |ed, cx| ed.invalidate_layout_for_style_change(cx));
+        }
+    }
+
+    pub(super) fn set_editors_soft_wrap(&self, on: bool, cx: &mut Context<DesktopView>) {
+        for editor in self.editors.values() {
+            editor.update(cx, |ed, cx| ed.set_soft_wrap(on, cx));
+        }
+    }
+
+    pub(super) fn set_editors_line_numbers(&self, on: bool, cx: &mut Context<DesktopView>) {
+        for editor in self.editors.values() {
+            editor.update(cx, |ed, cx| ed.set_show_line_numbers(on, cx));
+        }
+    }
+
+    pub(super) fn set_editors_git_markers(&self, on: bool, cx: &mut Context<DesktopView>) {
+        for editor in self.editors.values() {
+            editor.update(cx, |ed, cx| ed.set_show_git_markers(on, cx));
+        }
+    }
+
+    pub(super) fn set_editors_inline_blame(
+        &self,
+        on: bool,
+        cx: &mut Context<DesktopView>,
+    ) -> Vec<PathBuf> {
+        for editor in self.editors.values() {
+            editor.update(cx, |ed, cx| ed.set_show_inline_blame(on, cx));
+        }
+        self.editors.keys().cloned().collect()
+    }
+
     pub(super) fn set_markdown_toc_visible(&self, visible: bool, cx: &mut Context<DesktopView>) {
         for preview in self.markdown_previews.values() {
             preview.update(cx, |p, cx| p.set_toc_visible(visible, cx));
@@ -548,7 +583,9 @@ impl DesktopView {
             self.file_viewer_ui
                 .editors
                 .insert(path.clone(), editor.clone());
-            if self.file_viewer_ui.pending_inline_blame.remove(&path) {
+            if self.file_viewer_ui.pending_inline_blame.remove(&path)
+                || githalo::code_style::editor_show_inline_blame()
+            {
                 editor.update(cx, |ed, cx| ed.set_show_inline_blame(true, cx));
                 let needs_load = self
                     .workspace
@@ -964,6 +1001,7 @@ impl DesktopView {
         };
         let next = !editor.read(cx).show_inline_blame();
         editor.update(cx, |ed, cx| ed.set_show_inline_blame(next, cx));
+        self.record_editor_default_inline_blame(next);
         if next {
             let needs_load = self
                 .workspace
@@ -1892,10 +1930,11 @@ impl DesktopView {
                         })
                         .on_click(cx.listener(|view, _, _, cx| {
                             if let Some(ed) = view.active_editor() {
+                                let next = !ed.read(cx).soft_wrap();
                                 ed.update(cx, |e, cx| {
-                                    let next = !e.soft_wrap();
                                     e.set_soft_wrap(next, cx);
                                 });
+                                view.record_editor_default_soft_wrap(next);
                                 cx.notify();
                             }
                         })),
@@ -2090,8 +2129,10 @@ impl DesktopView {
             cx,
             move |view, _, window, cx| {
                 view.close_overlay(window, cx);
+                let next = !soft_wrap;
                 if let Some(ed) = view.file_viewer_ui.editors.get(&p_wrap).cloned() {
-                    ed.update(cx, |e, cx| e.set_soft_wrap(!soft_wrap, cx));
+                    ed.update(cx, |e, cx| e.set_soft_wrap(next, cx));
+                    view.record_editor_default_soft_wrap(next);
                     cx.notify();
                 }
             },
@@ -2107,8 +2148,10 @@ impl DesktopView {
             cx,
             move |view, _, window, cx| {
                 view.close_overlay(window, cx);
+                let next = !show_lines;
                 if let Some(ed) = view.file_viewer_ui.editors.get(&p_lines).cloned() {
-                    ed.update(cx, |e, cx| e.set_show_line_numbers(!show_lines, cx));
+                    ed.update(cx, |e, cx| e.set_show_line_numbers(next, cx));
+                    view.record_editor_default_line_numbers(next);
                     cx.notify();
                 }
             },
@@ -2124,8 +2167,10 @@ impl DesktopView {
             cx,
             move |view, _, window, cx| {
                 view.close_overlay(window, cx);
+                let next = !show_markers;
                 if let Some(ed) = view.file_viewer_ui.editors.get(&p_markers).cloned() {
-                    ed.update(cx, |e, cx| e.set_show_git_markers(!show_markers, cx));
+                    ed.update(cx, |e, cx| e.set_show_git_markers(next, cx));
+                    view.record_editor_default_git_markers(next);
                     cx.notify();
                 }
             },
@@ -2286,9 +2331,9 @@ impl DesktopView {
                     .border_color(rgb(theme().border))
                     .bg(rgb(theme().panel))
                     .py(px(4.))
-                    .font_family(crate::ui::history::mono_font())
-                    .font_weight(crate::ui::history::code_font_weight())
-                    .text_size(crate::ui::history::code_px(11.5))
+                    .font_family(super::history::code_font())
+                    .font_weight(super::history::code_font_weight())
+                    .text_size(px(githalo::code_style::font_size_px()))
                     .children(
                         dialog
                             .hunk

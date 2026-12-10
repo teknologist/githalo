@@ -122,6 +122,7 @@ pub struct DailyState {
     pub selection: Option<(DiffSide, PathBuf)>,
     pub diff: Option<Arc<ChangeDiff>>,
     pub diff_full_context: bool,
+    pub diff_ignore_whitespace: bool,
     pub branches: Option<Arc<BranchSnapshot>>,
     pub changes_loading: bool,
     pub diff_loading: bool,
@@ -291,7 +292,12 @@ impl Workspace {
         self.daily.diff = None;
     }
 
-    fn open_change(&mut self, snapshot: Arc<ChangesSnapshot>, side: DiffSide, path: PathBuf) {
+    pub(super) fn open_change(
+        &mut self,
+        snapshot: Arc<ChangesSnapshot>,
+        side: DiffSide,
+        path: PathBuf,
+    ) {
         if !same(&self.daily.changes, &snapshot) || self.panel != Panel::Commit {
             return;
         }
@@ -309,13 +315,16 @@ impl Workspace {
         }
         self.daily.selection = Some(selection);
         self.daily.diff_loading = true;
-        let full_context = self.daily.diff_full_context;
+        let options = crate::history::DiffQueryOptions {
+            full_context: self.daily.diff_full_context,
+            ignore_whitespace: self.daily.diff_ignore_whitespace,
+        };
         let serial = self.next_id();
         self.daily.diff_request = serial;
         self.runtime.detail.run(move || {
             event(DailyEvent::Diff(
                 serial,
-                staging::diff_with_context(&snapshot, side, &file, full_context),
+                staging::diff_with_options(&snapshot, side, &file, options),
             ))
         });
     }

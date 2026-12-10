@@ -1,3 +1,4 @@
+use crate::wsl::GitCommandExt as _;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
@@ -14,6 +15,15 @@ pub const RECENT_LIMIT: usize = 200;
 const PATCH_LIMIT: u64 = 512 * 1024;
 /// 完整上下文文件对比（`--unified=999999`）的单次最大预览字节上限，防止巨型压缩文件耗尽内存或阻塞。
 pub const FULL_FILE_PATCH_LIMIT: u64 = 4 * 1024 * 1024;
+/// 统一 `git log` 输出格式：OID / 父节点 / 作者 / 短日期（搜索兼容） / 作者 Unix 时间戳 / 标题。
+pub const COMMIT_LOG_FORMAT: &str = "--format=%H%x00%P%x00%an%x00%as%x00%at%x00%s";
+
+/// Diff 查询参数（完整上下文与忽略空白变更）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DiffQueryOptions {
+    pub full_context: bool,
+    pub ignore_whitespace: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CommitRefKind {
@@ -36,7 +46,172 @@ pub struct Commit {
     pub subject: String,
     pub author: String,
     pub date: String,
+    /// 提交作者 Unix 时间戳（秒，来自 Git `%at`；缺省时回退到 `date`）。
+    pub timestamp: Option<i64>,
     pub refs: Vec<CommitRef>,
+}
+
+fn format_fallback_relative_label(
+    fallback_date: &str,
+    today: chrono::NaiveDate,
+    zh: bool,
+) -> Option<String> {
+    let commit_date = chrono::NaiveDate::parse_from_str(fallback_date.trim(), "%Y-%m-%d").ok()?;
+    let diff = today.signed_duration_since(commit_date).num_days();
+    if diff == 0 {
+        Some(if zh { "今天" } else { "Today" }.to_owned())
+    } else if diff == 1 {
+        Some(if zh { "昨天" } else { "Yesterday" }.to_owned())
+    } else if (2..7).contains(&diff) {
+        Some(if zh {
+            format!("{diff} 天前")
+        } else {
+            format!("{diff}d ago")
+        })
+    } else {
+        None
+    }
+}
+
+fn format_minutes_ago(mins: i64, zh: bool) -> String {
+    if zh {
+        format!("{mins} 分钟前")
+    } else if mins == 1 {
+        "1 minute ago".to_owned()
+    } else {
+        format!("{mins} minutes ago")
+    }
+}
+
+/// 根据给定当前时间与语言，将提交时间戳格式化为分档精细时间文本：
+/// `刚刚` / `N 分钟前` / `今天 HH:MM` / `昨天 HH:MM` / `YYYY-MM-DD HH:MM`。
+pub fn format_commit_time_with_now<Tz: chrono::TimeZone>(
+    timestamp: Option<i64>,
+    fallback_date: &str,
+    now: &chrono::DateTime<Tz>,
+    zh: bool,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    if let Some(ts) = timestamp
+        && let Some(utc) = chrono::DateTime::from_timestamp(ts, 0)
+    {
+        let dt = utc.with_timezone(&now.timezone());
+        let elapsed_secs = now.timestamp() - ts;
+        let day_diff = now
+            .date_naive()
+            .signed_duration_since(dt.date_naive())
+            .num_days();
+        if (0..60).contains(&elapsed_secs) {
+            return if zh { "刚刚" } else { "Just now" }.to_owned();
+        } else if (60..3600).contains(&elapsed_secs) {
+            return format_minutes_ago(elapsed_secs / 60, zh);
+        } else if elapsed_secs >= 3600 && day_diff == 0 {
+            return if zh {
+                format!("今天 {}", dt.format("%H:%M"))
+            } else {
+                format!("Today {}", dt.format("%H:%M"))
+            };
+        } else if elapsed_secs >= 3600 && day_diff == 1 {
+            return if zh {
+                format!("昨天 {}", dt.format("%H:%M"))
+            } else {
+                format!("Yesterday {}", dt.format("%H:%M"))
+            };
+        } else {
+            return dt.format("%Y-%m-%d %H:%M").to_string();
+        }
+    }
+    format_fallback_relative_label(fallback_date, now.date_naive(), zh)
+        .unwrap_or_else(|| fallback_date.to_owned())
+}
+
+/// 使用当前界面语言与本地时区格式化提交的列表显示时间。
+pub fn format_commit_time(commit: &Commit, now: &chrono::DateTime<chrono::Local>) -> String {
+    format_commit_time_with_now(commit.timestamp, &commit.date, now, crate::i18n::is_zh())
+}
+
+/// 在指定时区下格式化完整秒级日期时间（`YYYY-MM-DD HH:MM:SS`），用于悬停提示与无障碍文本。
+pub fn format_commit_exact_datetime_with_tz<Tz: chrono::TimeZone>(
+    timestamp: Option<i64>,
+    fallback_date: &str,
+    tz: &Tz,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    if let Some(ts) = timestamp
+        && let Some(utc) = chrono::DateTime::from_timestamp(ts, 0)
+    {
+        return utc
+            .with_timezone(tz)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+    }
+    fallback_date.to_owned()
+}
+
+/// 使用本地时区格式化提交的完整秒级日期时间。
+pub fn format_commit_exact_datetime(commit: &Commit) -> String {
+    format_commit_exact_datetime_with_tz(commit.timestamp, &commit.date, &chrono::Local)
+}
+
+/// 格式化为紧凑的日期时间（`YYYY-MM-DD HH:MM`），适合弹窗/下拉历史条目。
+pub fn format_commit_short_datetime(commit: &Commit) -> String {
+    if let Some(ts) = commit.timestamp
+        && let Some(utc) = chrono::DateTime::from_timestamp(ts, 0)
+    {
+        return utc
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string();
+    }
+    commit.date.clone()
+}
+
+/// 格式化提交详情面板中的完整时间（完整秒级时间配简洁相对标签，不重复时分）。
+pub fn format_commit_detail_time_with_now<Tz: chrono::TimeZone>(
+    timestamp: Option<i64>,
+    fallback_date: &str,
+    now: &chrono::DateTime<Tz>,
+    zh: bool,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    if let Some(ts) = timestamp
+        && let Some(utc) = chrono::DateTime::from_timestamp(ts, 0)
+    {
+        let dt = utc.with_timezone(&now.timezone());
+        let exact = dt.format("%Y-%m-%d %H:%M:%S");
+        let elapsed_secs = now.timestamp() - ts;
+        let day_diff = now
+            .date_naive()
+            .signed_duration_since(dt.date_naive())
+            .num_days();
+        return if (0..60).contains(&elapsed_secs) {
+            format!("{exact} · {}", if zh { "刚刚" } else { "Just now" })
+        } else if (60..3600).contains(&elapsed_secs) {
+            format!("{exact} · {}", format_minutes_ago(elapsed_secs / 60, zh))
+        } else if elapsed_secs >= 3600 && day_diff == 0 {
+            format!("{exact} · {}", if zh { "今天" } else { "Today" })
+        } else if elapsed_secs >= 3600 && day_diff == 1 {
+            format!("{exact} · {}", if zh { "昨天" } else { "Yesterday" })
+        } else {
+            exact.to_string()
+        };
+    }
+    if let Some(rel) = format_fallback_relative_label(fallback_date, now.date_naive(), zh) {
+        format!("{fallback_date} · {rel}")
+    } else {
+        fallback_date.to_owned()
+    }
+}
+
+/// 使用当前界面语言与本地时区格式化提交详情面板的时间文本。
+pub fn format_commit_detail_time(commit: &Commit, now: &chrono::DateTime<chrono::Local>) -> String {
+    format_commit_detail_time_with_now(commit.timestamp, &commit.date, now, crate::i18n::is_zh())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,7 +258,7 @@ pub struct BlameLine {
 }
 
 fn run(cmd: &mut Command) -> Result<Vec<u8>, String> {
-    let out = cmd.output().map_err(|e| e.to_string())?;
+    let out = crate::git::run(cmd)?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }
@@ -94,7 +269,7 @@ fn run_with_stdin(cmd: &mut Command, input: &[u8]) -> Result<Vec<u8>, String> {
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut child = cmd.git_spawn().map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().expect("piped Git stdin");
     let mut stdout = child.stdout.take().expect("piped Git stdout");
     let mut stderr = child.stderr.take().expect("piped Git stderr");
@@ -114,11 +289,18 @@ fn run_with_stdin(cmd: &mut Command, input: &[u8]) -> Result<Vec<u8>, String> {
         let status = read_res.and_then(|_| child.wait());
         (status, out, err)
     });
-    let status = status.map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err(String::from_utf8_lossy(&err).trim().to_owned());
+    let mut output = std::process::Output {
+        status: status.map_err(|e| e.to_string())?,
+        stdout: out,
+        stderr: err,
+    };
+    if crate::wsl::is_wsl_command(cmd) {
+        crate::wsl::normalize_failure_output(&mut output);
     }
-    Ok(out)
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    Ok(output.stdout)
 }
 
 fn fields(data: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -148,7 +330,7 @@ pub fn recent_for_branch(
         "-z",
     ])
     .arg(format!("--max-count={limit}"))
-    .arg("--format=%H%x00%P%x00%an%x00%as%x00%s");
+    .arg(COMMIT_LOG_FORMAT);
 
     if let Some(reference) = branch_ref.map(str::trim).filter(|s| !s.is_empty()) {
         let verified = read_command(root)
@@ -158,7 +340,7 @@ pub fn recent_for_branch(
                 "--quiet",
                 &format!("{reference}^{{commit}}"),
             ])
-            .output()
+            .git_output()
             .map_err(|e| e.to_string())?;
         if !verified.status.success() {
             return Ok(Vec::new());
@@ -176,7 +358,7 @@ pub fn recent_for_branch(
         for revision in ["HEAD^{commit}", "@{upstream}^{commit}"] {
             let result = read_command(root)
                 .args(["rev-parse", "--verify", "--quiet", revision])
-                .output()
+                .git_output()
                 .map_err(|e| e.to_string())?;
             if result.status.success() {
                 let oid = std::str::from_utf8(&result.stdout)
@@ -215,6 +397,7 @@ pub fn recent_for_branch(
             parents: next()?.split_whitespace().map(String::from).collect(),
             author: next()?,
             date: next()?,
+            timestamp: next()?.trim().parse::<i64>().ok(),
             subject: next()?,
             refs,
         });
@@ -226,7 +409,7 @@ fn read_commit_refs(root: &Path) -> HashMap<String, Vec<CommitRef>> {
     let mut map: HashMap<String, Vec<CommitRef>> = HashMap::new();
     let head_sym = read_command(root)
         .args(["symbolic-ref", "--quiet", "HEAD"])
-        .output()
+        .git_output()
         .ok()
         .filter(|out| out.status.success())
         .map(|out| {
@@ -236,7 +419,7 @@ fn read_commit_refs(root: &Path) -> HashMap<String, Vec<CommitRef>> {
     if head_sym.is_none()
         && let Ok(out) = read_command(root)
             .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-            .output()
+            .git_output()
         && out.status.success()
     {
         let oid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -257,7 +440,7 @@ fn read_commit_refs(root: &Path) -> HashMap<String, Vec<CommitRef>> {
             "refs/remotes",
             "refs/tags",
         ])
-        .output()
+        .git_output()
     else {
         return map;
     };
@@ -333,7 +516,7 @@ pub fn containing_refs(root: &Path, oid: &str) -> Result<Vec<CommitRef>, String>
     }
     let head_sym = read_command(root)
         .args(["symbolic-ref", "--quiet", "HEAD"])
-        .output()
+        .git_output()
         .ok()
         .filter(|out| out.status.success())
         .map(|out| {
@@ -442,7 +625,7 @@ fn comparison(root: &Path, oid: &str) -> Result<Command, String> {
         }
         let exists = read_command(root)
             .args(["cat-file", "-e", parent])
-            .output()
+            .git_output()
             .map_err(|e| e.to_string())?;
         if !exists.status.success() {
             return Err(tr("本地缺少父提交，无法比较这次变更（浅克隆或对象缺失）", "The parent commit is missing locally, so this change cannot be compared (shallow clone or missing objects)").into());
@@ -584,7 +767,7 @@ fn empty_tree_oid(root: &Path) -> Result<String, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let out = cmd.output().map_err(|e| e.to_string())?;
+    let out = cmd.git_output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }
@@ -759,11 +942,29 @@ pub fn file_diff_for_commits_with_context(
     file: &ChangedFile,
     full_context: bool,
 ) -> Result<String, String> {
+    file_diff_for_commits_with_options(
+        root,
+        oids,
+        file,
+        DiffQueryOptions {
+            full_context,
+            ignore_whitespace: false,
+        },
+    )
+}
+
+/// 按给定 [`DiffQueryOptions`] 读取一个或多个连续/非连续提交的文件差异。
+pub fn file_diff_for_commits_with_options(
+    root: &Path,
+    oids: &[String],
+    file: &ChangedFile,
+    options: DiffQueryOptions,
+) -> Result<String, String> {
     if oids.is_empty() {
         return Ok(String::new());
     }
     if oids.len() == 1 {
-        return file_diff_with_context(root, &oids[0], file, full_context);
+        return file_diff_with_options(root, &oids[0], file, options);
     }
     let meta = read_commit_meta_batch(root, oids, false)?;
     let oldest = oids.last().expect("at least two oids");
@@ -771,7 +972,7 @@ pub fn file_diff_for_commits_with_context(
     if let Some(base) = contiguous_range_base(root, oids, oldest_parent)? {
         let mut cmd = diff_tree(root);
         cmd.args([&base, &oids[0]]);
-        return file_diff_from_with_context(&mut cmd, file, full_context);
+        return file_diff_from_with_options(&mut cmd, file, options);
     }
     // 非连续多提交聚合（每个提交各自独立输出补丁，不适用单一旧/新整文件上下文）。
     let stdin_data = build_diff_tree_stdin(oids, &meta.first_parents, false);
@@ -792,7 +993,15 @@ pub fn file_diff_for_commits_with_context(
         "--format=commit %h",
         "--stdin",
     ]);
-    let raw = file_diff_from_with_stdin(&mut cmd, file, Some(&stdin_data), false)?;
+    let raw = file_diff_from_with_stdin(
+        &mut cmd,
+        file,
+        Some(&stdin_data),
+        DiffQueryOptions {
+            full_context: false,
+            ignore_whitespace: options.ignore_whitespace,
+        },
+    )?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(String::new());
@@ -858,7 +1067,24 @@ pub fn file_diff_with_context(
     file: &ChangedFile,
     full_context: bool,
 ) -> Result<String, String> {
-    file_diff_from_with_context(&mut comparison(root, oid)?, file, full_context)
+    file_diff_with_options(
+        root,
+        oid,
+        file,
+        DiffQueryOptions {
+            full_context,
+            ignore_whitespace: false,
+        },
+    )
+}
+
+pub fn file_diff_with_options(
+    root: &Path,
+    oid: &str,
+    file: &ChangedFile,
+    options: DiffQueryOptions,
+) -> Result<String, String> {
+    file_diff_from_with_options(&mut comparison(root, oid)?, file, options)
 }
 
 // A literal Git path also matches its descendants. Escape the first byte of the basename
@@ -891,30 +1117,29 @@ fn file_pathspec(path: &Path) -> Result<OsString, String> {
     os_string(&spec)
 }
 
-pub(crate) fn file_diff_from(cmd: &mut Command, file: &ChangedFile) -> Result<String, String> {
-    file_diff_from_with_context(cmd, file, false)
-}
-
-pub(crate) fn file_diff_from_with_context(
+pub(crate) fn file_diff_from_with_options(
     cmd: &mut Command,
     file: &ChangedFile,
-    full_context: bool,
+    options: DiffQueryOptions,
 ) -> Result<String, String> {
-    file_diff_from_with_stdin(cmd, file, None, full_context)
+    file_diff_from_with_stdin(cmd, file, None, options)
 }
 
 fn file_diff_from_with_stdin(
     cmd: &mut Command,
     file: &ChangedFile,
     stdin_input: Option<&[u8]>,
-    full_context: bool,
+    options: DiffQueryOptions,
 ) -> Result<String, String> {
     cmd.env_remove("GIT_LITERAL_PATHSPECS").arg("--patch");
-    if full_context {
+    if options.full_context {
         cmd.arg("--unified=999999");
     }
+    if options.ignore_whitespace {
+        cmd.arg("--ignore-all-space");
+    }
     cmd.arg("--");
-    let limit = if full_context {
+    let limit = if options.full_context {
         FULL_FILE_PATCH_LIMIT
     } else {
         PATCH_LIMIT
@@ -928,7 +1153,7 @@ fn file_diff_from_with_stdin(
     if stdin_input.is_some() {
         cmd.stdin(Stdio::piped());
     }
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut child = cmd.git_spawn().map_err(|e| e.to_string())?;
     let stdin_pipe = child.stdin.take();
     let stdout = child.stdout.take().expect("piped Git stdout");
     let mut stderr = child.stderr.take().expect("piped Git stderr");
@@ -961,7 +1186,7 @@ fn file_diff_from_with_stdin(
     let (status, truncated, mut data) = result.map_err(|e| e.to_string())?;
     if truncated {
         data.truncate(limit as usize);
-        let notice = if full_context {
+        let notice = if options.full_context {
             tr(
                 "\n… 差异较大，仅预览前 4 MiB …",
                 "\n… Large diff, previewing only the first 4 MiB …",
@@ -1014,11 +1239,11 @@ pub fn file_history_at(root: &Path, revision: &str, path: &Path) -> Result<Vec<C
         "--no-color",
         "-z",
         "--max-count=150",
-        "--format=%H%x00%P%x00%an%x00%as%x00%s",
+        COMMIT_LOG_FORMAT,
         revision,
         "--",
     ])
-    .arg(path);
+    .arg(crate::platform::git_path(path));
     let data = run(&mut cmd)?;
     if data.is_empty() {
         return Ok(Vec::new());
@@ -1042,6 +1267,7 @@ pub fn file_history_at(root: &Path, revision: &str, path: &Path) -> Result<Vec<C
             parents: next()?.split_whitespace().map(String::from).collect(),
             author: next()?,
             date: next()?,
+            timestamp: next()?.trim().parse::<i64>().ok(),
             subject: next()?,
             refs: Vec::new(),
         });
@@ -1061,10 +1287,10 @@ pub fn file_blame(root: &Path, revision: &str, path: &Path) -> Result<Vec<BlameL
     verify_worktree_path(path)?;
     let mut cmd = read_command(root);
     cmd.args(["blame", "--porcelain", revision, "--"])
-        .arg(path)
+        .arg(crate::platform::git_path(path))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut child = cmd.git_spawn().map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().expect("piped Git stdout");
     let stderr = child.stderr.take().expect("piped Git stderr");
 
@@ -1200,12 +1426,31 @@ pub fn compare_file_diff_with_context(
     file: &ChangedFile,
     full_context: bool,
 ) -> Result<String, String> {
+    compare_file_diff_with_options(
+        root,
+        from_oid,
+        to_oid,
+        file,
+        DiffQueryOptions {
+            full_context,
+            ignore_whitespace: false,
+        },
+    )
+}
+
+pub fn compare_file_diff_with_options(
+    root: &Path,
+    from_oid: &str,
+    to_oid: &str,
+    file: &ChangedFile,
+    options: DiffQueryOptions,
+) -> Result<String, String> {
     if !is_oid(from_oid.as_bytes()) || !is_oid(to_oid.as_bytes()) {
         return Err(tr("无效的比较提交 ID", "Invalid comparison commit ID").into());
     }
     let mut cmd = diff_tree(root);
     cmd.args([from_oid, to_oid]);
-    file_diff_from_with_context(&mut cmd, file, full_context)
+    file_diff_from_with_options(&mut cmd, file, options)
 }
 
 fn diff_working_tree_cmd(root: &Path, from_oid: &str) -> Result<Command, String> {
@@ -1241,8 +1486,17 @@ pub fn compare_working_tree_file_diff(
     from_oid: &str,
     file: &ChangedFile,
 ) -> Result<String, String> {
+    compare_working_tree_file_diff_with_options(root, from_oid, file, DiffQueryOptions::default())
+}
+
+pub fn compare_working_tree_file_diff_with_options(
+    root: &Path,
+    from_oid: &str,
+    file: &ChangedFile,
+    options: DiffQueryOptions,
+) -> Result<String, String> {
     let mut cmd = diff_working_tree_cmd(root, from_oid)?;
-    file_diff_from(&mut cmd, file)
+    file_diff_from_with_options(&mut cmd, file, options)
 }
 
 /// Return all parents of `oid` in stored commit header order.
@@ -1305,12 +1559,31 @@ pub fn file_diff_to_parent_with_context(
     file: &ChangedFile,
     full_context: bool,
 ) -> Result<String, String> {
+    file_diff_to_parent_with_options(
+        root,
+        parent_oid,
+        oid,
+        file,
+        DiffQueryOptions {
+            full_context,
+            ignore_whitespace: false,
+        },
+    )
+}
+
+pub fn file_diff_to_parent_with_options(
+    root: &Path,
+    parent_oid: &str,
+    oid: &str,
+    file: &ChangedFile,
+    options: DiffQueryOptions,
+) -> Result<String, String> {
     if !is_oid(parent_oid.as_bytes()) || !is_oid(oid.as_bytes()) {
         return Err(tr("无效的提交 ID", "Invalid commit ID").into());
     }
     let mut cmd = diff_tree(root);
     cmd.args([parent_oid, oid]);
-    file_diff_from_with_context(&mut cmd, file, full_context)
+    file_diff_from_with_options(&mut cmd, file, options)
 }
 
 /// Load aggregated changed files with optional per-parent groups for merge commits.
@@ -1348,7 +1621,7 @@ pub(crate) fn revision_has_file(root: &Path, oid: &str, path: &Path) -> Result<b
     let out = read_command(root)
         .args(["cat-file", "-e"])
         .arg(spec)
-        .output()
+        .git_output()
         .map_err(|e| e.to_string())?;
     Ok(out.status.success())
 }
@@ -1367,7 +1640,7 @@ pub fn file_content_at_revision(
     let size_out = read_command(root)
         .args(["cat-file", "-s"])
         .arg(&spec)
-        .output()
+        .git_output()
         .map_err(|e| e.to_string())?;
     if !size_out.status.success() {
         return Err(if is_zh() {
@@ -1394,7 +1667,7 @@ pub fn file_content_at_revision(
         .arg(&spec)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut child = cmd.git_spawn().map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().expect("piped Git stdout");
     let mut stderr = child.stderr.take().expect("piped Git stderr");
     let (read_res, err_bytes) = std::thread::scope(|scope| {
@@ -1441,7 +1714,7 @@ fn read_blob_bounded(root: &Path, spec: &OsString, max_bytes: usize) -> Result<V
         .arg(spec)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut child = cmd.git_spawn().map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().expect("piped Git stdout");
     let stderr = child.stderr.take().expect("piped Git stderr");
     let (res, err_bytes) = std::thread::scope(|scope| {
@@ -1477,7 +1750,7 @@ fn run_no_index_diff(
     right: &Path,
     display_left: &str,
     display_right: &str,
-    full_context: bool,
+    options: DiffQueryOptions,
 ) -> Result<String, String> {
     let mut cmd = read_command(root);
     cmd.args([
@@ -1491,20 +1764,23 @@ fn run_no_index_diff(
         "--src-prefix=a/",
         "--dst-prefix=b/",
     ]);
-    if full_context {
+    if options.full_context {
         cmd.arg("--unified=999999");
     }
+    if options.ignore_whitespace {
+        cmd.arg("--ignore-all-space");
+    }
     cmd.arg("--")
-        .arg(crate::platform::git_path(left))
-        .arg(crate::platform::git_path(right))
+        .arg(crate::platform::git_path_for(root, left))
+        .arg(crate::platform::git_path_for(root, right))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let limit = if full_context {
+    let limit = if options.full_context {
         FULL_FILE_PATCH_LIMIT
     } else {
         PATCH_LIMIT
     };
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut child = cmd.git_spawn().map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().expect("piped Git stdout");
     let mut stderr = child.stderr.take().expect("piped Git stderr");
     let (res, err) = std::thread::scope(|scope| {
@@ -1527,7 +1803,7 @@ fn run_no_index_diff(
     // `git diff --no-index` exits 0 when identical and 1 when differences exist.
     if truncated {
         data.truncate(limit as usize);
-        let notice = if full_context {
+        let notice = if options.full_context {
             tr(
                 "\n… 差异较大，仅预览前 4 MiB …",
                 "\n… Large diff, previewing only the first 4 MiB …",
@@ -1597,6 +1873,27 @@ pub fn diff_commit_file_with_local_with_context(
     use_before: bool,
     explicit_parent: Option<&str>,
     full_context: bool,
+) -> Result<LocalCompareDiff, String> {
+    diff_commit_file_with_local_with_options(
+        root,
+        oids,
+        file,
+        use_before,
+        explicit_parent,
+        DiffQueryOptions {
+            full_context,
+            ignore_whitespace: false,
+        },
+    )
+}
+
+pub fn diff_commit_file_with_local_with_options(
+    root: &Path,
+    oids: &[String],
+    file: &ChangedFile,
+    use_before: bool,
+    explicit_parent: Option<&str>,
+    options: DiffQueryOptions,
 ) -> Result<LocalCompareDiff, String> {
     if oids.is_empty() {
         return Err(tr("未选择提交", "No commit selected").into());
@@ -1686,7 +1983,7 @@ pub fn diff_commit_file_with_local_with_context(
             status: "M".to_owned(),
             previous_path: None,
         };
-        file_diff_from_with_context(&mut cmd, &probe, full_context)?
+        file_diff_from_with_options(&mut cmd, &probe, options)?
     } else if !left_exists && right_exists {
         run_no_index_diff(
             root,
@@ -1694,7 +1991,7 @@ pub fn diff_commit_file_with_local_with_context(
             &abs_local,
             &left_path.display().to_string(),
             &local_path.display().to_string(),
-            full_context,
+            options,
         )?
     } else {
         // Rename where disk only has the other path: materialize the blob to a secure temp file with 2 MiB cap.
@@ -1729,7 +2026,7 @@ pub fn diff_commit_file_with_local_with_context(
             right_arg,
             &left_path.display().to_string(),
             &local_path.display().to_string(),
-            full_context,
+            options,
         )?
     };
 
@@ -1847,4 +2144,313 @@ pub(crate) fn build_files_patch_ordered(
     }
     let data = run_with_stdin(&mut cmd, &stdin_data)?;
     Ok(String::from_utf8_lossy(&data).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .git_output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn ignore_whitespace_hides_indentation_only_commit_diff() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        run_git(root, &["init", "-b", "main"]);
+        run_git(root, &["config", "user.name", "GitHalo Tester"]);
+        run_git(root, &["config", "user.email", "tester@githalo.dev"]);
+
+        fs::write(root.join("code.rs"), "fn main() {\n    let a = 1;\n}\n").unwrap();
+        run_git(root, &["add", "code.rs"]);
+        run_git(root, &["commit", "-m", "init"]);
+
+        // 仅变更缩进空格，不改实际逻辑。
+        fs::write(
+            root.join("code.rs"),
+            "fn main() {\n        let  a  =  1;\n}\n",
+        )
+        .unwrap();
+        run_git(root, &["add", "code.rs"]);
+        run_git(root, &["commit", "-m", "reformat spaces"]);
+        let oid = run_git(root, &["rev-parse", "HEAD"]);
+
+        let file = ChangedFile {
+            path: PathBuf::from("code.rs"),
+            status: "M".to_owned(),
+            previous_path: None,
+        };
+        let normal = file_diff_with_options(
+            root,
+            &oid,
+            &file,
+            DiffQueryOptions {
+                full_context: false,
+                ignore_whitespace: false,
+            },
+        )
+        .unwrap();
+        assert!(normal.contains("let a = 1;"));
+        assert!(normal.contains("let  a  =  1;"));
+
+        let ignored = file_diff_with_options(
+            root,
+            &oid,
+            &file,
+            DiffQueryOptions {
+                full_context: false,
+                ignore_whitespace: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            ignored.trim().is_empty(),
+            "expected empty patch when ignoring whitespace, got: {ignored}"
+        );
+    }
+
+    #[test]
+    fn formats_commit_time_with_fine_granularity_in_zh_and_en() {
+        let offset = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-09T13:48:30+08:00")
+            .unwrap()
+            .with_timezone(&offset);
+        let ts_of = |rfc3339: &str| {
+            Some(
+                chrono::DateTime::parse_from_rfc3339(rfc3339)
+                    .unwrap()
+                    .timestamp(),
+            )
+        };
+
+        // 20 秒前 -> 刚刚 / Just now
+        let secs_20 = ts_of("2026-12-09T13:48:10+08:00");
+        assert_eq!(
+            format_commit_time_with_now(secs_20, "2026-12-09", &now, true),
+            "刚刚"
+        );
+        assert_eq!(
+            format_commit_time_with_now(secs_20, "2026-12-09", &now, false),
+            "Just now"
+        );
+
+        // 1 分钟前（英文单数）
+        let min_1 = ts_of("2026-12-09T13:47:10+08:00");
+        assert_eq!(
+            format_commit_time_with_now(min_1, "2026-12-09", &now, true),
+            "1 分钟前"
+        );
+        assert_eq!(
+            format_commit_time_with_now(min_1, "2026-12-09", &now, false),
+            "1 minute ago"
+        );
+
+        // 49 分钟前 & 59 分钟前边界
+        let mins_49 = ts_of("2026-12-09T12:59:30+08:00");
+        assert_eq!(
+            format_commit_time_with_now(mins_49, "2026-12-09", &now, true),
+            "49 分钟前"
+        );
+        assert_eq!(
+            format_commit_time_with_now(mins_49, "2026-12-09", &now, false),
+            "49 minutes ago"
+        );
+        let mins_59 = ts_of("2026-12-09T12:48:31+08:00");
+        assert_eq!(
+            format_commit_time_with_now(mins_59, "2026-12-09", &now, true),
+            "59 分钟前"
+        );
+        assert_eq!(
+            format_commit_time_with_now(mins_59, "2026-12-09", &now, false),
+            "59 minutes ago"
+        );
+
+        // 跨午夜 20 分钟前：优先以秒级相对分钟展示
+        let midnight_now = chrono::DateTime::parse_from_rfc3339("2026-12-09T00:15:00+08:00")
+            .unwrap()
+            .with_timezone(&offset);
+        let prev_night = ts_of("2026-12-08T23:55:00+08:00");
+        assert_eq!(
+            format_commit_time_with_now(prev_night, "2026-12-08", &midnight_now, true),
+            "20 分钟前"
+        );
+        assert_eq!(
+            format_commit_time_with_now(prev_night, "2026-12-08", &midnight_now, false),
+            "20 minutes ago"
+        );
+
+        // 今天早些时候（>= 1 小时）
+        let today_earlier = ts_of("2026-12-09T12:14:05+08:00");
+        assert_eq!(
+            format_commit_time_with_now(today_earlier, "2026-12-09", &now, true),
+            "今天 12:14"
+        );
+        assert_eq!(
+            format_commit_time_with_now(today_earlier, "2026-12-09", &now, false),
+            "Today 12:14"
+        );
+
+        // 昨天
+        let yesterday = ts_of("2026-12-08T18:05:51+08:00");
+        assert_eq!(
+            format_commit_time_with_now(yesterday, "2026-12-08", &now, true),
+            "昨天 18:05"
+        );
+        assert_eq!(
+            format_commit_time_with_now(yesterday, "2026-12-08", &now, false),
+            "Yesterday 18:05"
+        );
+
+        // 2 天前与去年
+        let two_days_ago = ts_of("2026-12-07T18:01:00+08:00");
+        assert_eq!(
+            format_commit_time_with_now(two_days_ago, "2026-12-07", &now, true),
+            "2026-12-07 18:01"
+        );
+        assert_eq!(
+            format_commit_time_with_now(two_days_ago, "2026-12-07", &now, false),
+            "2026-12-07 18:01"
+        );
+        let last_year = ts_of("2025-11-03T09:05:12+08:00");
+        assert_eq!(
+            format_commit_time_with_now(last_year, "2025-11-03", &now, true),
+            "2025-11-03 09:05"
+        );
+
+        // 未来时间戳直接展示完整年月时分
+        let future = ts_of("2026-12-09T14:20:00+08:00");
+        assert_eq!(
+            format_commit_time_with_now(future, "2026-12-09", &now, true),
+            "2026-12-09 14:20"
+        );
+
+        // 缺省 timestamp 时降级
+        assert_eq!(
+            format_commit_time_with_now(None, "2026-12-09", &now, true),
+            "今天"
+        );
+        assert_eq!(
+            format_commit_time_with_now(None, "2026-12-08", &now, false),
+            "Yesterday"
+        );
+        assert_eq!(
+            format_commit_time_with_now(None, "2026-12-07", &now, true),
+            "2 天前"
+        );
+        assert_eq!(
+            format_commit_time_with_now(None, "2026-11-01", &now, false),
+            "2026-11-01"
+        );
+    }
+
+    #[test]
+    fn formats_commit_detail_time_without_redundant_clock() {
+        let offset = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-09T13:48:30+08:00")
+            .unwrap()
+            .with_timezone(&offset);
+        let ts_of = |rfc3339: &str| {
+            Some(
+                chrono::DateTime::parse_from_rfc3339(rfc3339)
+                    .unwrap()
+                    .timestamp(),
+            )
+        };
+
+        assert_eq!(
+            format_commit_detail_time_with_now(
+                ts_of("2026-12-09T13:48:10+08:00"),
+                "2026-12-09",
+                &now,
+                true
+            ),
+            "2026-12-09 13:48:10 · 刚刚"
+        );
+        assert_eq!(
+            format_commit_detail_time_with_now(
+                ts_of("2026-12-09T12:59:30+08:00"),
+                "2026-12-09",
+                &now,
+                false
+            ),
+            "2026-12-09 12:59:30 · 49 minutes ago"
+        );
+        assert_eq!(
+            format_commit_detail_time_with_now(
+                ts_of("2026-12-09T12:14:05+08:00"),
+                "2026-12-09",
+                &now,
+                true
+            ),
+            "2026-12-09 12:14:05 · 今天"
+        );
+        assert_eq!(
+            format_commit_detail_time_with_now(
+                ts_of("2026-12-08T18:05:51+08:00"),
+                "2026-12-08",
+                &now,
+                false
+            ),
+            "2026-12-08 18:05:51 · Yesterday"
+        );
+        assert_eq!(
+            format_commit_detail_time_with_now(
+                ts_of("2026-12-07T18:01:00+08:00"),
+                "2026-12-07",
+                &now,
+                true
+            ),
+            "2026-12-07 18:01:00"
+        );
+        assert_eq!(
+            format_commit_exact_datetime_with_tz(
+                ts_of("2026-12-07T18:01:09+08:00"),
+                "2026-12-07",
+                &offset
+            ),
+            "2026-12-07 18:01:09"
+        );
+    }
+
+    #[test]
+    fn recent_and_file_history_populate_commit_timestamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        run_git(root, &["init", "-b", "main"]);
+        run_git(root, &["config", "user.name", "GitHalo Tester"]);
+        run_git(root, &["config", "user.email", "tester@githalo.dev"]);
+
+        fs::write(root.join("note.txt"), "hello\n").unwrap();
+        run_git(root, &["add", "note.txt"]);
+        run_git(root, &["commit", "-m", "initial commit"]);
+
+        let commits = recent(root).unwrap();
+        assert_eq!(commits.len(), 1);
+        let ts = commits[0]
+            .timestamp
+            .expect("recent() must populate Commit.timestamp");
+        let utc_date = chrono::DateTime::from_timestamp(ts, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d")
+            .to_string();
+        assert_eq!(utc_date, commits[0].date);
+
+        let file_commits = file_history(root, Path::new("note.txt")).unwrap();
+        assert_eq!(file_commits.len(), 1);
+        assert_eq!(file_commits[0].timestamp, Some(ts));
+    }
 }

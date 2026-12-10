@@ -32,8 +32,8 @@ pub const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/chobitsX/githalo/releases/latest";
 /// GitHub Releases 页面（用于兜底或查看详情）。
 pub const RELEASES_PAGE_URL: &str = "https://github.com/chobitsX/githalo/releases";
-/// 自动检查更新的默认冷却间隔（6 小时）。
-pub const AUTO_CHECK_INTERVAL_SECS: u64 = 6 * 60 * 60;
+/// 自动检查更新的默认冷却间隔（1 小时）。
+pub const AUTO_CHECK_INTERVAL_SECS: u64 = 60 * 60;
 /// 本项目 Apple Developer ID 团队标识，用于核验已签名更新包的来源一致性。
 #[cfg(target_os = "macos")]
 const EXPECTED_TEAM_ID: &str = "6L8C6235P9";
@@ -2072,7 +2072,8 @@ mod tests {
     }
 
     #[test]
-    fn auto_check_interval_respects_six_hour_cooldown() {
+    fn auto_check_interval_respects_one_hour_cooldown() {
+        assert_eq!(AUTO_CHECK_INTERVAL_SECS, 3600);
         assert!(should_auto_check(0, 1_000));
         assert!(!should_auto_check(
             10_000,

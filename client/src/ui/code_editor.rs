@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use githalo::code_style;
 use githalo::project_files::{
     GutterDiffHunk, GutterDiffKind, GutterDiffMap, rollback_hunk_in_text,
 };
@@ -172,11 +173,9 @@ pub(super) enum EditorEvent {
     OpenGotoLine,
 }
 
-const BASE_LINE_HEIGHT: f32 = 21.0;
-
-/// Editor line height, scaled with the user's code text size.
-fn line_height() -> f32 {
-    BASE_LINE_HEIGHT * crate::ui::history::code_scale()
+#[inline]
+fn line_height_px() -> f32 {
+    code_style::row_height_px()
 }
 const TOP_PADDING: f32 = 6.0;
 const CODE_LEFT_PADDING: f32 = 10.0;
@@ -213,6 +212,7 @@ struct RenderedLine {
     line_idx: usize,
     byte_start: usize,
     byte_len: usize,
+    text: SharedString,
     top: Pixels,
     height: Pixels,
     shaped: WrappedLine,
@@ -243,6 +243,7 @@ struct WrapHeightCache {
     version: u64,
     wrap_width_px: i32,
     font_size_tenths: i32,
+    style_revision: u64,
     line_tops: Vec<Pixels>,
     line_heights: Vec<Pixels>,
     total_height: Pixels,
@@ -303,7 +304,11 @@ impl CodeEditor {
     ) -> Self {
         let uses_crlf = raw_content.contains("\r\n");
         let normalized = normalize_newlines(&raw_content);
-        let indent_spaces = detect_indent_spaces(&path, &normalized);
+        let indent_spaces = detect_indent_spaces_with_default(
+            &path,
+            &normalized,
+            usize::from(code_style::tab_size()),
+        );
         let line_starts = compute_line_starts(&normalized);
 
         let mut editor = Self {
@@ -333,10 +338,10 @@ impl CodeEditor {
             gutter_diff: GutterDiffMap::default(),
             inline_blame: None,
             inline_blame_loading: false,
-            soft_wrap: false,
-            show_line_numbers: true,
-            show_git_markers: true,
-            show_inline_blame: false,
+            soft_wrap: code_style::editor_soft_wrap(),
+            show_line_numbers: code_style::editor_show_line_numbers(),
+            show_git_markers: code_style::editor_show_git_markers(),
+            show_inline_blame: code_style::editor_show_inline_blame(),
             bookmarks: BTreeSet::new(),
             find_query: String::new(),
             find_case_sensitive: false,
@@ -532,6 +537,16 @@ impl CodeEditor {
             self.wrap_cache = None;
             cx.notify();
         }
+    }
+
+    pub(super) fn invalidate_layout_for_style_change(&mut self, cx: &mut Context<Self>) {
+        self.wrap_cache = None;
+        self.indent_spaces = detect_indent_spaces_with_default(
+            &self.path,
+            &self.text,
+            usize::from(code_style::tab_size()),
+        );
+        cx.notify();
     }
 
     pub(super) fn has_bookmark(&self, line_idx: usize) -> bool {
@@ -973,7 +988,7 @@ impl CodeEditor {
         {
             return top;
         }
-        px(TOP_PADDING + line_idx as f32 * line_height())
+        px(TOP_PADDING + line_idx as f32 * line_height_px())
     }
 
     fn prev_char(&self, idx: usize) -> usize {
@@ -1164,7 +1179,7 @@ impl CodeEditor {
                     .find(|l| l.line_idx == target_line)?;
                 let idx = rl
                     .shaped
-                    .closest_index_for_position(point(x, px(0.)), px(line_height()))
+                    .closest_index_for_position(point(x, px(0.)), px(line_height_px()))
                     .unwrap_or_else(|i| i);
                 Some((rl.byte_start + idx).min(target_range.end))
             })
@@ -1371,7 +1386,7 @@ impl CodeEditor {
             return px(0.);
         }
         let digits = self.line_starts.len().max(1).to_string().len().max(3);
-        px(digits as f32 * 7.6 + 22.0)
+        px(code_style::editor_gutter_width_px(digits))
     }
 
     fn ensure_wrap_cache(&mut self, wrap_width: Pixels, window: &Window) {
@@ -1383,22 +1398,24 @@ impl CodeEditor {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let font_size_tenths = (f32::from(font_size) * 10.0).round() as i32;
         let width_px = f32::from(wrap_width).round() as i32;
+        let style_rev = code_style::style_revision();
         if let Some(cache) = &self.wrap_cache
             && cache.version == self.text_version
             && cache.wrap_width_px == width_px
             && cache.font_size_tenths == font_size_tenths
+            && cache.style_revision == style_rev
         {
             return;
         }
-        let line_h = px(line_height());
+        let line_h_px = line_height_px();
+        let line_h = px(line_h_px);
         let mut line_tops = Vec::with_capacity(self.line_starts.len());
         let mut line_heights = Vec::with_capacity(self.line_starts.len());
         let mut top = px(TOP_PADDING);
 
         let exact = self.line_starts.len() <= MAX_EXACT_WRAP_LINES;
-        let chars_per_row = ((f32::from(wrap_width) / (7.3 * crate::ui::history::code_scale()))
-            .floor() as usize)
-            .max(16);
+        let chars_per_row =
+            ((f32::from(wrap_width) / code_style::mono_char_width_px()).floor() as usize).max(16);
 
         for line_idx in 0..self.line_starts.len() {
             line_tops.push(top);
@@ -1429,7 +1446,7 @@ impl CodeEditor {
                 }
             } else {
                 let rows = line_str.chars().count().div_ceil(chars_per_row).max(1);
-                px(rows as f32 * line_height())
+                px(rows as f32 * line_h_px)
             };
             line_heights.push(h);
             top += h;
@@ -1439,9 +1456,10 @@ impl CodeEditor {
             version: self.text_version,
             wrap_width_px: width_px,
             font_size_tenths,
+            style_revision: style_rev,
             line_tops,
             line_heights,
-            total_height: top + px(line_height() * 2.0),
+            total_height: top + px(line_h_px * 2.0),
         });
     }
 
@@ -1634,12 +1652,14 @@ impl CodeEditor {
             self.ensure_wrap_cache(w, window);
         }
 
+        let line_h_px = line_height_px();
+        let line_h = px(line_h_px);
         let total_height = if let Some(cache) = &self.wrap_cache
             && self.soft_wrap
         {
             cache.total_height
         } else {
-            px(TOP_PADDING + (self.line_starts.len() as f32 + 2.0) * line_height())
+            px(TOP_PADDING + (self.line_starts.len() as f32 + 2.0) * line_h_px)
         };
 
         let max_scroll_y = (total_height - bounds.size.height).max(px(0.));
@@ -1653,11 +1673,11 @@ impl CodeEditor {
                     .line_heights
                     .get(caret_line)
                     .copied()
-                    .unwrap_or(px(line_height()))
+                    .unwrap_or(line_h)
             } else {
-                px(line_height())
+                line_h
             };
-            let margin = px(line_height());
+            let margin = line_h;
             if caret_top < self.scroll_y + margin {
                 self.scroll_y = (caret_top - margin).max(px(0.));
             } else if caret_top + caret_h > self.scroll_y + bounds.size.height - margin {
@@ -1667,8 +1687,8 @@ impl CodeEditor {
         self.scroll_y = self.scroll_y.clamp(px(0.), max_scroll_y);
 
         // Determine visible logical line range
-        let view_top = (self.scroll_y - px(line_height() * 2.0)).max(px(0.));
-        let view_bottom = self.scroll_y + bounds.size.height + px(line_height() * 2.0);
+        let view_top = (self.scroll_y - px(line_h_px * 2.0)).max(px(0.));
+        let view_bottom = self.scroll_y + bounds.size.height + px(line_h_px * 2.0);
         let (first_line, last_line) = if self.soft_wrap
             && let Some(cache) = &self.wrap_cache
         {
@@ -1682,12 +1702,10 @@ impl CodeEditor {
                 .min(self.line_starts.len());
             (first, last.max((first + 1).min(self.line_starts.len())))
         } else {
-            let first =
-                ((f32::from(view_top) - TOP_PADDING).max(0.0) / line_height()).floor() as usize;
-            let last = (((f32::from(view_bottom) - TOP_PADDING).max(0.0) / line_height()).ceil()
-                as usize
-                + 1)
-            .min(self.line_starts.len());
+            let first = ((f32::from(view_top) - TOP_PADDING).max(0.0) / line_h_px).floor() as usize;
+            let last =
+                (((f32::from(view_bottom) - TOP_PADDING).max(0.0) / line_h_px).ceil() as usize + 1)
+                    .min(self.line_starts.len());
             (
                 first.min(self.line_starts.len().saturating_sub(1)),
                 last.max(1).min(self.line_starts.len()),
@@ -1697,7 +1715,6 @@ impl CodeEditor {
         let style = window.text_style();
         let base_font = style.font();
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let line_h = px(line_height());
 
         let caret_line = self.line_index_at(self.caret);
         let mut prev_blame_oid: Option<&str> = None;
@@ -1706,10 +1723,11 @@ impl CodeEditor {
         for line_idx in first_line..last_line {
             let range = self.line_byte_range(line_idx);
             let line_str = clamp_shaped_line(&self.text[range.clone()]);
+            let line_shared = SharedString::new(line_str);
             let top = self.line_top(line_idx);
             let runs = self.build_line_runs(line_idx, line_str, range.start, focused, &base_font);
             if let Ok(mut shaped_vec) = window.text_system().shape_text(
-                SharedString::new(line_str),
+                line_shared.clone(),
                 font_size,
                 &runs,
                 wrap_width,
@@ -1742,6 +1760,7 @@ impl CodeEditor {
                     line_idx,
                     byte_start: range.start,
                     byte_len: line_str.len(),
+                    text: line_shared,
                     top,
                     height: h,
                     shaped,
@@ -2024,7 +2043,7 @@ impl CodeEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let delta = event.delta.pixel_delta(px(line_height()));
+        let delta = event.delta.pixel_delta(px(line_height_px()));
         self.follow_caret = false;
         let max_y = self.layout.as_ref().map_or(px(0.), |l| {
             (l.total_height - l.bounds.size.height).max(px(0.))
@@ -2052,9 +2071,10 @@ enum HitZone {
 impl EditorLayout {
     fn caret_x_in_line(&self, line_idx: usize, byte_offset: usize) -> Option<Pixels> {
         let rl = self.visible_lines.iter().find(|l| l.line_idx == line_idx)?;
-        let pos = rl
-            .shaped
-            .position_for_index(byte_offset.saturating_sub(rl.byte_start), px(line_height()))?;
+        let pos = rl.shaped.position_for_index(
+            byte_offset.saturating_sub(rl.byte_start),
+            px(line_height_px()),
+        )?;
         Some(pos.x)
     }
 
@@ -2064,7 +2084,7 @@ impl EditorLayout {
             .iter()
             .find(|l| byte_offset >= l.byte_start && byte_offset <= l.byte_start + l.byte_len)?;
         let local = byte_offset - rl.byte_start;
-        let pos = rl.shaped.position_for_index(local, px(line_height()))?;
+        let pos = rl.shaped.position_for_index(local, px(line_height_px()))?;
         Some(point(
             self.code_bounds.origin.x - self.scroll_x + pos.x,
             self.bounds.origin.y - self.scroll_y + rl.top + pos.y,
@@ -2089,7 +2109,7 @@ impl EditorLayout {
         {
             return last.line_idx;
         }
-        (((f32::from(local_y) - TOP_PADDING).max(0.0) / line_height()).floor() as usize)
+        (((f32::from(local_y) - TOP_PADDING).max(0.0) / line_height_px()).floor() as usize)
             .min(total_lines.saturating_sub(1))
     }
 
@@ -2113,7 +2133,7 @@ impl EditorLayout {
         let y_in_line = (local_y - rl.top).clamp(px(0.), (rl.height - px(1.)).max(px(0.)));
         let idx = rl
             .shaped
-            .closest_index_for_position(point(local_x, y_in_line), px(line_height()))
+            .closest_index_for_position(point(local_x, y_in_line), px(line_height_px()))
             .unwrap_or_else(|i| i);
         (rl.byte_start + idx).min(text_len)
     }
@@ -2267,7 +2287,7 @@ impl EntityInputHandler for CodeEditor {
         let top = start_pt.y.clamp(bounds.top(), bounds.bottom());
         Some(Bounds::from_corners(
             point(left, top),
-            point(right, (top + px(line_height())).min(bounds.bottom())),
+            point(right, (top + px(line_height_px())).min(bounds.bottom())),
         ))
     }
 
@@ -2297,12 +2317,12 @@ impl Render for CodeEditor {
                 })
             },
             move |bounds, layout, window, cx| {
-                let (focus, caret_pos) = {
+                let (focus, caret_pos, soft_wrap) = {
                     let editor = paint_entity.read(cx);
                     let caret_pos = (focused && editor.selection().is_empty())
                         .then(|| layout.position_for_byte(editor.caret))
                         .flatten();
-                    (editor.focus.clone(), caret_pos)
+                    (editor.focus.clone(), caret_pos, editor.soft_wrap)
                 };
 
                 window.handle_input(
@@ -2313,7 +2333,10 @@ impl Render for CodeEditor {
 
                 let style = window.text_style();
                 let mono_font = style.font();
-                let line_h = px(line_height());
+                let line_h = px(line_height_px());
+                let meta_font_size = px(code_style::diff_gutter_font_size_px().min(13.0));
+                let gutter_font_size = px(code_style::diff_gutter_font_size_px());
+                let show_ws = code_style::show_whitespace();
                 let left_chrome_w = layout.blame_width + layout.gutter_width + layout.marker_width;
 
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -2412,7 +2435,7 @@ impl Render for CodeEditor {
                                     ];
                                     let shaped = window.text_system().shape_line(
                                         SharedString::new(label),
-                                        px(11.),
+                                        meta_font_size,
                                         &runs,
                                         None,
                                     );
@@ -2439,7 +2462,7 @@ impl Render for CodeEditor {
                                 }];
                                 let shaped = window.text_system().shape_line(
                                     SharedString::new(label),
-                                    px(11.),
+                                    meta_font_size,
                                     &runs,
                                     None,
                                 );
@@ -2492,7 +2515,7 @@ impl Render for CodeEditor {
                             }];
                             let shaped = window.text_system().shape_line(
                                 SharedString::new(num_str),
-                                px(11.),
+                                gutter_font_size,
                                 &runs,
                                 None,
                             );
@@ -2571,6 +2594,53 @@ impl Render for CodeEditor {
                                     window,
                                     cx,
                                 );
+                                if show_ws && !rl.text.is_empty() {
+                                    let line_text = rl.text.as_ref();
+                                    let (scan_start, scan_end) = if soft_wrap {
+                                        (0, line_text.len())
+                                    } else {
+                                        let s = rl
+                                            .shaped
+                                            .closest_index_for_position(
+                                                point(
+                                                    (layout.scroll_x - px(16.)).max(px(0.)),
+                                                    px(0.),
+                                                ),
+                                                line_h,
+                                            )
+                                            .unwrap_or_else(|e| e)
+                                            .min(line_text.len());
+                                        let e = rl
+                                            .shaped
+                                            .closest_index_for_position(
+                                                point(
+                                                    layout.scroll_x
+                                                        + layout.code_bounds.size.width
+                                                        + px(16.),
+                                                    px(0.),
+                                                ),
+                                                line_h,
+                                            )
+                                            .unwrap_or_else(|e| e)
+                                            .min(line_text.len());
+                                        (s, e)
+                                    };
+                                    super::history::paint_whitespace_markers(
+                                        window,
+                                        layout.code_bounds,
+                                        line_h,
+                                        line_text,
+                                        0,
+                                        &[],
+                                        scan_start,
+                                        scan_end,
+                                        |byte| {
+                                            rl.shaped
+                                                .position_for_index(byte, line_h)
+                                                .map(|p| point(anchor.x + p.x, anchor.y + p.y))
+                                        },
+                                    );
+                                }
                             }
                             // Caret
                             if let Some(caret) = caret_pos {
@@ -2607,9 +2677,9 @@ impl Render for CodeEditor {
             .min_w_0()
             .min_h_0()
             .bg(rgb(theme().panel))
-            .font_family(crate::ui::history::mono_font())
-            .font_weight(crate::ui::history::code_font_weight())
-            .text_size(crate::ui::history::code_rems(0.8125))
+            .font_family(super::history::code_font())
+            .font_weight(super::history::code_font_weight())
+            .text_size(px(code_style::font_size_px()))
             .cursor(CursorStyle::IBeam)
             .key_context("CodeEditor")
             .role(Role::TextInput)
@@ -2764,6 +2834,52 @@ fn compute_line_starts(text: &str) -> Vec<usize> {
     starts
 }
 
+fn detect_indent_spaces_with_default(path: &Path, text: &str, default_tab: usize) -> usize {
+    let mut two_count = 0usize;
+    let mut four_count = 0usize;
+    for line in text.lines().take(80) {
+        let trimmed = line.trim_start_matches(' ');
+        let spaces = line.len() - trimmed.len();
+        if spaces == 0 || trimmed.is_empty() {
+            continue;
+        }
+        if spaces % 4 == 0 {
+            four_count += 1;
+        } else if spaces % 2 == 0 {
+            two_count += 1;
+        }
+    }
+    if two_count > 0 && two_count >= four_count {
+        return 2;
+    }
+    if four_count > 0 {
+        return 4;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "html" | "htm" | "css" | "scss" | "less" | "js" | "jsx" | "ts" | "tsx" | "json"
+        | "jsonc" | "yml" | "yaml" | "vue" | "svelte" | "xml" | "svg" | "md" => {
+            if matches!(default_tab, 2 | 4 | 8) {
+                default_tab
+            } else {
+                2
+            }
+        }
+        _ => {
+            if matches!(default_tab, 2 | 4 | 8) {
+                default_tab
+            } else {
+                4
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 fn detect_indent_spaces(path: &Path, text: &str) -> usize {
     let mut two_count = 0usize;
     let mut four_count = 0usize;
@@ -3029,6 +3145,14 @@ mod tests {
         );
         assert_eq!(detect_indent_spaces(Path::new("empty.ts"), ""), 2);
         assert_eq!(detect_indent_spaces(Path::new("empty.rs"), ""), 4);
+        assert_eq!(
+            detect_indent_spaces_with_default(Path::new("empty.rs"), "", 2),
+            2
+        );
+        assert_eq!(
+            detect_indent_spaces_with_default(Path::new("empty.ts"), "", 8),
+            8
+        );
     }
 
     #[test]

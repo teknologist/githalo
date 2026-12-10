@@ -1,5 +1,6 @@
 //! History write operations: Undo Commit, Reset (Soft/Mixed/Hard/Keep), Revert with recovery, and Tags.
 
+use crate::wsl::GitCommandExt as _;
 use std::{
     collections::BTreeSet,
     ffi::{OsStr, OsString},
@@ -1076,7 +1077,7 @@ impl Checkout {
                 "--no-show-signature",
                 "--no-color",
                 "-z",
-                "--format=%H%x00%P%x00%an%x00%as%x00%s",
+                crate::history::COMMIT_LOG_FORMAT,
                 oid,
                 "--",
             ]),
@@ -1106,6 +1107,7 @@ impl Checkout {
         let parents = next()?.split_whitespace().map(String::from).collect();
         let author = next()?;
         let date = next()?;
+        let timestamp = next()?.trim().parse::<i64>().ok();
         let subject = next()?;
         Ok(Commit {
             oid: resolved_oid,
@@ -1113,6 +1115,7 @@ impl Checkout {
             subject,
             author,
             date,
+            timestamp,
             refs: Vec::new(),
         })
     }
@@ -1218,7 +1221,7 @@ fn run_piped(cmd: &mut Command, stdin_bytes: &[u8]) -> Result<Output, String> {
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut child = cmd.git_spawn().map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().expect("piped Git stdin");
     let mut stdout = child.stdout.take().expect("piped Git stdout");
     let mut stderr = child.stderr.take().expect("piped Git stderr");
@@ -1604,8 +1607,11 @@ fn build_tree_without_selected_changes(
 
     let index_cmd = || {
         let mut cmd = checkout.write_command();
-        cmd.env("GIT_INDEX_FILE", crate::platform::git_path(&tmp_index))
-            .args(["-c", "core.splitIndex=false"]);
+        cmd.env(
+            "GIT_INDEX_FILE",
+            crate::platform::git_path_for(&checkout.worktree.root, &tmp_index),
+        )
+        .args(["-c", "core.splitIndex=false"]);
         cmd
     };
 

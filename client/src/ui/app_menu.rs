@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use githalo::code_style::DEFAULT_CODE_FONT_SIZE;
 use githalo::i18n::{CommitDetailsPosition, LanguagePreference, tr};
 use githalo::theme::ThemePreference;
 use githalo::workspace::{Action, DailyAction, Panel};
@@ -76,6 +77,16 @@ actions!(
         SetZoom110,
         SetZoom120,
         SetZoom130,
+        CodeFontIncrease,
+        CodeFontDecrease,
+        CodeFontReset,
+        SetCodeFont12,
+        SetCodeFont14,
+        SetCodeFont16,
+        SetCodeFont18,
+        ToggleDiffIgnoreWhitespace,
+        ToggleDiffShowWhitespace,
+        OpenCodeDiffSettings,
         // Git menu
         TriggerFetch,
         MenuNewBranch,
@@ -108,6 +119,9 @@ pub(super) struct AppMenuState {
     pub(super) theme_pref: ThemePreference,
     pub(super) language_pref: LanguagePreference,
     pub(super) ui_scale: u16,
+    pub(super) code_font_size: u16,
+    pub(super) diff_ignore_whitespace: bool,
+    pub(super) diff_show_whitespace: bool,
     pub(super) panel: Panel,
 }
 
@@ -122,6 +136,9 @@ impl Default for AppMenuState {
             theme_pref: ThemePreference::System,
             language_pref: LanguagePreference::System,
             ui_scale: 100,
+            code_font_size: DEFAULT_CODE_FONT_SIZE,
+            diff_ignore_whitespace: false,
+            diff_show_whitespace: false,
             panel: Panel::Repositories,
         }
     }
@@ -164,6 +181,26 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new(&format!("{mod_key}-+"), ZoomIn, Some("GitClient")),
         KeyBinding::new(&format!("{mod_key}--"), ZoomOut, Some("GitClient")),
         KeyBinding::new(&format!("{mod_key}-0"), ZoomReset, Some("GitClient")),
+        KeyBinding::new(
+            &format!("alt-{mod_key}-="),
+            CodeFontIncrease,
+            Some("GitClient"),
+        ),
+        KeyBinding::new(
+            &format!("alt-{mod_key}-+"),
+            CodeFontIncrease,
+            Some("GitClient"),
+        ),
+        KeyBinding::new(
+            &format!("alt-{mod_key}--"),
+            CodeFontDecrease,
+            Some("GitClient"),
+        ),
+        KeyBinding::new(
+            &format!("alt-{mod_key}-0"),
+            CodeFontReset,
+            Some("GitClient"),
+        ),
         KeyBinding::new(&format!("{mod_key}-m"), MinimizeWindow, Some("GitClient")),
     ];
     if cfg!(target_os = "macos") {
@@ -293,6 +330,17 @@ pub(super) fn set_menus(cx: &mut App, state: AppMenuState) {
                     .checked(state.diff_side_by_side),
                 MenuItem::action(tr("统一视图", "Unified"), SetDiffUnified)
                     .checked(!state.diff_side_by_side),
+                MenuItem::separator(),
+                MenuItem::action(
+                    tr("忽略空白字符变更", "Ignore Whitespace Changes"),
+                    ToggleDiffIgnoreWhitespace,
+                )
+                .checked(state.diff_ignore_whitespace),
+                MenuItem::action(
+                    tr("显示空白字符", "Show Whitespace Characters"),
+                    ToggleDiffShowWhitespace,
+                )
+                .checked(state.diff_show_whitespace),
             ]),
         ),
         MenuItem::submenu(
@@ -315,6 +363,24 @@ pub(super) fn set_menus(cx: &mut App, state: AppMenuState) {
             MenuItem::action("110%", SetZoom110).checked(state.ui_scale == 110),
             MenuItem::action("120%", SetZoom120).checked(state.ui_scale == 120),
             MenuItem::action("130%", SetZoom130).checked(state.ui_scale == 130),
+        ])),
+        MenuItem::submenu(Menu::new(tr("代码字号", "Code Font Size")).items([
+            MenuItem::action(tr("增大代码字号", "Increase Code Font"), CodeFontIncrease),
+            MenuItem::action(tr("减小代码字号", "Decrease Code Font"), CodeFontDecrease),
+            MenuItem::action(
+                tr("重置为默认 (13px)", "Reset Code Font (13px)"),
+                CodeFontReset,
+            ),
+            MenuItem::separator(),
+            MenuItem::action("12px", SetCodeFont12).checked(state.code_font_size == 12),
+            MenuItem::action("14px", SetCodeFont14).checked(state.code_font_size == 14),
+            MenuItem::action("16px", SetCodeFont16).checked(state.code_font_size == 16),
+            MenuItem::action("18px", SetCodeFont18).checked(state.code_font_size == 18),
+            MenuItem::separator(),
+            MenuItem::action(
+                tr("代码与差异设置…", "Code & Diff Settings…"),
+                OpenCodeDiffSettings,
+            ),
         ])),
         MenuItem::submenu(
             Menu::new(tr("语言 / Language", "Language")).items([
@@ -394,6 +460,9 @@ impl DesktopView {
             theme_pref: self.theme_pref,
             language_pref: self.language_pref,
             ui_scale: self.ui_scale,
+            code_font_size: self.code_font_size,
+            diff_ignore_whitespace: self.diff_ignore_whitespace,
+            diff_show_whitespace: self.diff_show_whitespace,
             panel: self.workspace.panel,
         }
     }
@@ -540,6 +609,7 @@ impl DesktopView {
         .on_action(cx.listener(|view, _: &MenuCopy, window, cx| {
             if view.code_editor_is_focused(window, cx) {
                 window.dispatch_action(Box::new(code_editor::Copy), cx);
+            } else if view.focus.is_focused(window) && view.try_copy_diff_selection(cx) {
             } else {
                 window.dispatch_action(Box::new(text_field::Copy), cx);
             }
@@ -556,6 +626,7 @@ impl DesktopView {
                 window.dispatch_action(Box::new(code_editor::SelectAll), cx);
             } else if view.log_focus.is_focused(window) {
                 window.dispatch_action(Box::new(super::LogSelectAll), cx);
+            } else if view.focus.is_focused(window) && view.try_select_all_diff(cx) {
             } else {
                 window.dispatch_action(Box::new(text_field::SelectAll), cx);
             }
@@ -688,6 +759,38 @@ impl DesktopView {
         }))
         .on_action(cx.listener(|view, _: &SetZoom130, window, cx| {
             view.set_ui_scale(130, window, cx);
+        }))
+        .on_action(cx.listener(|view, _: &CodeFontIncrease, _, cx| {
+            view.step_code_font_size(1, cx);
+        }))
+        .on_action(cx.listener(|view, _: &CodeFontDecrease, _, cx| {
+            view.step_code_font_size(-1, cx);
+        }))
+        .on_action(cx.listener(|view, _: &CodeFontReset, _, cx| {
+            view.set_code_font_size(DEFAULT_CODE_FONT_SIZE, cx);
+        }))
+        .on_action(cx.listener(|view, _: &SetCodeFont12, _, cx| {
+            view.set_code_font_size(12, cx);
+        }))
+        .on_action(cx.listener(|view, _: &SetCodeFont14, _, cx| {
+            view.set_code_font_size(14, cx);
+        }))
+        .on_action(cx.listener(|view, _: &SetCodeFont16, _, cx| {
+            view.set_code_font_size(16, cx);
+        }))
+        .on_action(cx.listener(|view, _: &SetCodeFont18, _, cx| {
+            view.set_code_font_size(18, cx);
+        }))
+        .on_action(cx.listener(|view, _: &ToggleDiffIgnoreWhitespace, _, cx| {
+            view.set_diff_ignore_whitespace(!view.diff_ignore_whitespace, cx);
+        }))
+        .on_action(cx.listener(|view, _: &ToggleDiffShowWhitespace, _, cx| {
+            view.set_diff_show_whitespace(!view.diff_show_whitespace, cx);
+        }))
+        .on_action(cx.listener(|view, _: &OpenCodeDiffSettings, window, cx| {
+            if view.overlay.is_none() {
+                view.open_code_diff_settings_dialog(window, cx);
+            }
         }))
         // Git menu actions
         .on_action(cx.listener(|view, _: &TriggerFetch, _, cx| {
@@ -929,6 +1032,13 @@ impl DesktopView {
                         format!("{m}= / {m}- / {m}0"),
                         tr("放大 / 缩小 / 重置界面缩放", "Zoom In / Out / Reset Scale"),
                     ),
+                    (
+                        format!("{opt}{m}= / {opt}{m}- / {opt}{m}0"),
+                        tr(
+                            "增大 / 减小 / 重置代码字号",
+                            "Increase / Decrease / Reset Code Font Size",
+                        ),
+                    ),
                 ],
             ),
             (
@@ -1082,6 +1192,9 @@ mod tests {
         assert!(state.show_commit_details);
         assert_eq!(state.commit_details_position, CommitDetailsPosition::Right);
         assert!(state.diff_side_by_side);
+        assert_eq!(state.code_font_size, DEFAULT_CODE_FONT_SIZE);
+        assert!(!state.diff_ignore_whitespace);
+        assert!(!state.diff_show_whitespace);
         assert_eq!(state.panel, Panel::Repositories);
     }
 }

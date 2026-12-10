@@ -1,5 +1,6 @@
 //! Git commands scoped to a registered worktree.
 
+use crate::wsl::GitCommandExt as _;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
@@ -50,6 +51,11 @@ impl RepoStateStamp {
     /// Returns `true` only when every tracked `.git` file still matches the previous snapshot.
     /// Any error, missing file, reftable repo, or byte/metadata change returns `false`.
     pub fn is_unchanged(&self) -> bool {
+        // A disconnected WSL share can launch the system installer or block an
+        // I/O worker. Let the routed Git command check it before filesystem I/O.
+        if cfg!(windows) && crate::wsl::is_wsl_path(&self.root) {
+            return false;
+        }
         if fs::symlink_metadata(self.root.join(".git")).is_err() {
             return false;
         }
@@ -237,8 +243,12 @@ pub struct FetchAllOutcome {
 
 /// Resolve a selected directory to the canonical root of its Git worktree.
 pub fn discover(path: &Path) -> Result<PathBuf, String> {
+    if cfg!(windows) && crate::wsl::is_wsl_path(path) {
+        return worktree_root(path, &mut git_command(path))
+            .map_err(|reason| crate::platform::root_error(path, reason));
+    }
     let path = canonicalize(path)?;
-    worktree_root(&mut git_command(&path))
+    worktree_root(&path, &mut git_command(&path))
         .map_err(|reason| crate::platform::root_error(&path, reason))
 }
 
@@ -293,13 +303,15 @@ const LOCAL_CHANGES_MAX_STDOUT_BYTES: usize = 2 * 1024 * 1024;
 
 /// 极速统计工作树本地未提交改动数（单进程、免锁、不递归子模块、跳过重命名探测、流式限读防 OOM）。
 pub fn read_local_changes_count(root: &Path) -> Result<LocalChangesCount, String> {
-    if fs::symlink_metadata(root).is_err() || fs::symlink_metadata(root.join(".git")).is_err() {
+    if !(cfg!(windows) && crate::wsl::is_wsl_path(root))
+        && (fs::symlink_metadata(root).is_err() || fs::symlink_metadata(root.join(".git")).is_err())
+    {
         return Err(tr("无法访问 Git 工作树", "Could not access the Git worktree").into());
     }
     let mut command = read_command(root);
     command
         .arg("--work-tree")
-        .arg(root)
+        .arg(crate::platform::git_path_for(root, root))
         .args([
             "status",
             "--porcelain=v1",
@@ -310,7 +322,7 @@ pub fn read_local_changes_count(root: &Path) -> Result<LocalChangesCount, String
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|err| {
+    let mut child = command.git_spawn().map_err(|err| {
         if is_zh() {
             format!("无法运行 Git（{err}）")
         } else {
@@ -370,11 +382,14 @@ pub fn read_local_changes_count(root: &Path) -> Result<LocalChangesCount, String
         }
     })?;
     if !stopped_early && !status.success() {
-        let fake = Output {
+        let mut fake = Output {
             status,
-            stdout: Vec::new(),
+            stdout: bytes,
             stderr: err_bytes,
         };
+        if crate::wsl::is_wsl_command(&command) {
+            crate::wsl::normalize_failure_output(&mut fake);
+        }
         return Err(failure(
             tr(
                 "无法读取工作区改动状态",
@@ -447,20 +462,23 @@ struct ResolvedRepoDirs {
 }
 
 fn verify_and_resolve_dirs(root: &Path) -> Result<ResolvedRepoDirs, String> {
-    // Fast 0-process rejection when the worktree root or its `.git` anchor disappeared.
-    if fs::symlink_metadata(root).is_err() {
-        return Err(if is_zh() {
-            format!("无法访问 {}", root.display())
-        } else {
-            format!("Could not access {}", root.display())
-        });
-    }
-    if fs::symlink_metadata(root.join(".git")).is_err() {
-        return Err(tr(
-            "无法访问 Git 工作树（缺少 .git）",
-            "Could not access the Git worktree (.git is missing)",
-        )
-        .into());
+    // Keep the zero-process native fast path. For WSL, run hidden Linux Git
+    // first: probing an unavailable UNC share can invoke the system installer.
+    if !(cfg!(windows) && crate::wsl::is_wsl_path(root)) {
+        if fs::symlink_metadata(root).is_err() {
+            return Err(if is_zh() {
+                format!("无法访问 {}", root.display())
+            } else {
+                format!("Could not access {}", root.display())
+            });
+        }
+        if fs::symlink_metadata(root.join(".git")).is_err() {
+            return Err(tr(
+                "无法访问 Git 工作树（缺少 .git）",
+                "Could not access the Git worktree (.git is missing)",
+            )
+            .into());
+        }
     }
 
     let root_bytes = root.as_os_str().as_encoded_bytes();
@@ -475,8 +493,12 @@ fn verify_and_resolve_dirs(root: &Path) -> Result<ResolvedRepoDirs, String> {
             ]),
             tr("无法访问 Git 工作树", "Could not access the Git worktree"),
         )?;
-        if let Some(lines) = split_exact_lines::<3>(&output) {
-            let actual_root = canonicalize(&PathBuf::from(os_string(lines[0])?))?;
+        let strip_cr = cfg!(windows) && !crate::wsl::is_wsl_path(root);
+        if let Some(lines) = split_exact_lines::<3>(&output, strip_cr) {
+            let actual_root = canonicalize(&crate::platform::resolve_git_output_path(
+                root,
+                &os_string(lines[0])?,
+            ))?;
             if actual_root != root {
                 return Err(if is_zh() {
                     format!("工作树根目录已变更为 {}", actual_root.display())
@@ -484,8 +506,14 @@ fn verify_and_resolve_dirs(root: &Path) -> Result<ResolvedRepoDirs, String> {
                     format!("The worktree root changed to {}", actual_root.display())
                 });
             }
-            let common_dir = canonicalize(&PathBuf::from(os_string(lines[1])?))?;
-            let git_dir = canonicalize(&PathBuf::from(os_string(lines[2])?))?;
+            let common_dir = canonicalize(&crate::platform::resolve_git_output_path(
+                root,
+                &os_string(lines[1])?,
+            ))?;
+            let git_dir = canonicalize(&crate::platform::resolve_git_output_path(
+                root,
+                &os_string(lines[2])?,
+            ))?;
             return Ok(ResolvedRepoDirs {
                 git_dir,
                 common_dir,
@@ -495,35 +523,43 @@ fn verify_and_resolve_dirs(root: &Path) -> Result<ResolvedRepoDirs, String> {
 
     // Fallback for exotic paths containing newline characters.
     verify_root(root)?;
-    let common_dir = canonical_path(&checked(
-        read_command(root).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-        tr(
-            "无法读取 Git 公共目录",
-            "Could not read the Git common directory",
-        ),
-    )?)?;
-    let git_dir = canonical_path(&checked(
-        read_command(root).args(["rev-parse", "--absolute-git-dir"]),
-        tr(
-            "无法读取工作树的 Git 目录",
-            "Could not read the worktree Git directory",
-        ),
-    )?)?;
+    let common_dir = canonical_path_for(
+        root,
+        &checked(
+            read_command(root).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+            tr(
+                "无法读取 Git 公共目录",
+                "Could not read the Git common directory",
+            ),
+        )?,
+    )?;
+    let git_dir = canonical_path_for(
+        root,
+        &checked(
+            read_command(root).args(["rev-parse", "--absolute-git-dir"]),
+            tr(
+                "无法读取工作树的 Git 目录",
+                "Could not read the worktree Git directory",
+            ),
+        )?,
+    )?;
     Ok(ResolvedRepoDirs {
         git_dir,
         common_dir,
     })
 }
 
-fn split_exact_lines<const N: usize>(output: &[u8]) -> Option<[&[u8]; N]> {
+fn split_exact_lines<const N: usize>(output: &[u8], strip_cr: bool) -> Option<[&[u8]; N]> {
     let trimmed = output.strip_suffix(b"\n")?;
     let mut parts = trimmed.split(|&b| b == b'\n');
     let mut result = [&[][..]; N];
     for slot in &mut result {
         let line = parts.next()?;
-        #[cfg(windows)]
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        *slot = line;
+        *slot = if strip_cr {
+            line.strip_suffix(b"\r").unwrap_or(line)
+        } else {
+            line
+        };
     }
     if parts.next().is_some() {
         return None;
@@ -870,16 +906,18 @@ pub(crate) fn worktree_command(root: &Path, git_dir: &Path) -> Command {
     let mut command = git_command(root);
     command
         .arg("--git-dir")
-        .arg(crate::platform::git_path(git_dir))
+        .arg(crate::platform::git_path_for(root, git_dir))
         .arg("--work-tree")
-        .arg(crate::platform::git_path(root));
+        .arg(crate::platform::git_path_for(root, root));
     command
 }
 
 fn git_command(path: &Path) -> Command {
     let mut command = crate::git_env::command_for_path(Some(path));
     #[cfg(windows)]
-    command.args(["-c", "core.longpaths=true"]);
+    if !crate::wsl::is_wsl_path(path) {
+        command.args(["-c", "core.longpaths=true"]);
+    }
     for variable in [
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_ATTR_SOURCE",
@@ -926,7 +964,7 @@ fn git_command(path: &Path) -> Command {
             "core.fsmonitor=false",
             "-C",
         ])
-        .arg(crate::platform::git_path(path));
+        .arg(crate::platform::git_path_for(path, path));
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         command.env(
             "GIT_SSH_COMMAND",
@@ -936,12 +974,12 @@ fn git_command(path: &Path) -> Command {
     command
 }
 
-fn worktree_root(command: &mut Command) -> Result<PathBuf, String> {
+fn worktree_root(context_path: &Path, command: &mut Command) -> Result<PathBuf, String> {
     let output = checked(
         command.args(["rev-parse", "--show-toplevel"]),
         tr("无法访问 Git 工作树", "Could not access the Git worktree"),
     )?;
-    canonical_path(&output)
+    canonical_path_for(context_path, &output)
 }
 
 pub(crate) fn verify_root(root: &Path) -> Result<(), String> {
@@ -961,7 +999,15 @@ pub(crate) fn verify_root(root: &Path) -> Result<(), String> {
 pub(crate) struct WorktreeIdentity {
     pub(crate) git_dir: PathBuf,
     #[cfg(any(unix, windows))]
-    filesystem_id: (u64, u64),
+    filesystem_id: WorktreeFileId,
+}
+
+#[cfg(any(unix, windows))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WorktreeFileId {
+    Native(u64, u64),
+    #[cfg(windows)]
+    Wsl(u64, u64),
 }
 
 pub(crate) fn worktree_identity(root: &Path) -> Result<WorktreeIdentity, String> {
@@ -981,7 +1027,7 @@ pub(crate) fn worktree_and_common(root: &Path) -> Result<(WorktreeIdentity, Path
                 format!("Could not identify the Git directory ({e})")
             }
         })?;
-        (stat.dev(), stat.ino())
+        WorktreeFileId::Native(stat.dev(), stat.ino())
     };
     #[cfg(windows)]
     let filesystem_id = {
@@ -989,18 +1035,30 @@ pub(crate) fn worktree_and_common(root: &Path) -> Result<(WorktreeIdentity, Path
         use windows_sys::Win32::Storage::FileSystem::{
             FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
         };
-        fs::File::options()
+        let handle_id = fs::File::options()
             .access_mode(FILE_READ_ATTRIBUTES)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(&resolved.git_dir)
-            .and_then(|file| crate::platform::file_id(&file))
-            .map_err(|e| {
-                if is_zh() {
-                    format!("无法辨识 Git 目录（{e}）")
+            .and_then(|file| crate::platform::file_id(&file));
+        match handle_id {
+            Ok((volume, id)) if volume != 0 && id != 0 => WorktreeFileId::Native(volume, id),
+            result => {
+                // A path cannot distinguish a replacement checkout at the same location.
+                if let Some(wsl) = crate::wsl::parse_wsl_path(&resolved.git_dir) {
+                    let (device, inode) = crate::wsl::directory_identity(&wsl)?;
+                    WorktreeFileId::Wsl(device, inode)
                 } else {
-                    format!("Could not identify the Git directory ({e})")
+                    let (volume, id) = result.map_err(|error| {
+                        if is_zh() {
+                            format!("无法辨识 Git 目录（{error}）")
+                        } else {
+                            format!("Could not identify the Git directory ({error})")
+                        }
+                    })?;
+                    WorktreeFileId::Native(volume, id)
                 }
-            })?
+            }
+        }
     };
     Ok((
         WorktreeIdentity {
@@ -1012,19 +1070,29 @@ pub(crate) fn worktree_and_common(root: &Path) -> Result<(WorktreeIdentity, Path
     ))
 }
 
-pub(crate) fn canonical_path(output: &[u8]) -> Result<PathBuf, String> {
-    let path = PathBuf::from(os_string(line_content(output)?)?);
+pub(crate) fn canonical_path_for(context_path: &Path, output: &[u8]) -> Result<PathBuf, String> {
+    let line = if cfg!(windows) && crate::wsl::is_wsl_path(context_path) {
+        output
+            .strip_suffix(b"\n")
+            .ok_or_else(|| tr("Git 返回了无效的输出", "Git returned invalid output").to_owned())?
+    } else {
+        line_content(output)?
+    };
+    let raw = os_string(line)?;
+    let path = crate::platform::resolve_git_output_path(context_path, &raw);
     canonicalize(&path)
 }
 
 fn canonicalize(path: &Path) -> Result<PathBuf, String> {
-    path.canonicalize().map_err(|err| {
-        if is_zh() {
-            format!("无法访问 {}（{err}）", path.display())
-        } else {
-            format!("Could not access {} ({err})", path.display())
-        }
-    })
+    crate::platform::filesystem_path(path)
+        .canonicalize()
+        .map_err(|err| {
+            if is_zh() {
+                format!("无法访问 {}（{err}）", path.display())
+            } else {
+                format!("Could not access {} ({err})", path.display())
+            }
+        })
 }
 
 enum FastHead {
@@ -1625,13 +1693,17 @@ pub(crate) fn is_oid(bytes: &[u8]) -> bool {
 }
 
 pub(crate) fn run(command: &mut Command) -> Result<Output, String> {
-    command.output().map_err(|err| {
+    let mut output = command.git_output().map_err(|err| {
         if is_zh() {
             format!("无法运行 Git（{err}）")
         } else {
             format!("Could not run Git ({err})")
         }
-    })
+    })?;
+    if crate::wsl::is_wsl_command(command) {
+        crate::wsl::normalize_failure_output(&mut output);
+    }
+    Ok(output)
 }
 
 pub(crate) fn checked(command: &mut Command, task: &str) -> Result<Vec<u8>, String> {

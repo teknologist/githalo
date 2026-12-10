@@ -1,3 +1,4 @@
+use crate::wsl::GitCommandExt as _;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -89,6 +90,9 @@ fn is_git_dir_name(name: &std::ffi::OsStr) -> bool {
 }
 
 fn canonical_root(root: &Path) -> Result<PathBuf, String> {
+    if cfg!(windows) && crate::wsl::is_wsl_path(root) {
+        crate::git::verify_root(root)?;
+    }
     root.canonicalize().map_err(|e| {
         if is_zh() {
             format!("无法访问仓库根目录 {}（{e}）", root.display())
@@ -222,6 +226,9 @@ fn resolve_existing_nofollow_leaf(root: &Path, relative: &Path) -> Result<PathBu
 
 pub fn children(root: &Path, relative: &Path) -> Result<Vec<ProjectEntry>, String> {
     validate_relative(relative, true)?;
+    if cfg!(windows) && crate::wsl::is_wsl_path(root) {
+        crate::git::verify_root(root)?;
+    }
     let dir = root.join(relative);
     let real = dir.canonicalize().map_err(|e| {
         if is_zh() {
@@ -543,19 +550,13 @@ pub fn line_diff_markers(root: &Path, relative: &Path) -> Result<GutterDiffMap, 
     }
 
     // Check if the file is tracked in HEAD using exact path bytes (no UTF-8 lossy conversion).
+    let pathspec = crate::platform::git_path(relative);
     let mut head_spec = OsString::from("HEAD:");
-    #[cfg(unix)]
-    {
-        head_spec.push(relative.as_os_str());
-    }
-    #[cfg(not(unix))]
-    {
-        head_spec.push(relative.to_string_lossy().replace('\\', "/"));
-    }
+    head_spec.push(&pathspec);
     let in_head = read_command(root)
         .args(["cat-file", "-e"])
         .arg(&head_spec)
-        .output()
+        .git_output()
         .is_ok_and(|out| out.status.success());
 
     if !in_head {
@@ -597,10 +598,10 @@ pub fn line_diff_markers(root: &Path, relative: &Path) -> Result<GutterDiffMap, 
             "HEAD",
             "--",
         ])
-        .arg(relative)
+        .arg(pathspec)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .git_spawn()
         .map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
     let cap = (MAX_GUTTER_DIFF_BYTES as u64).saturating_add(1);
@@ -727,7 +728,7 @@ pub fn git_status_map(root: &Path) -> BTreeMap<PathBuf, FileGitStatus> {
         .args(["status", "--porcelain=v1", "-z", "--untracked-files=normal"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .git_spawn()
     else {
         return map;
     };

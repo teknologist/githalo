@@ -106,6 +106,7 @@ pub(super) enum CustomMainTabKind {
         applying_block: bool,
         error: Option<String>,
         empty_notice: Option<String>,
+        ignored_ws_empty: bool,
         raw_diff: Option<String>,
         diff_applicable: bool,
         local_file_exists: bool,
@@ -211,6 +212,50 @@ impl CustomTabsUi {
             }
         }
         jobs
+    }
+
+    pub(super) fn invalidate_editor_layouts(&self, cx: &mut Context<DesktopView>) {
+        for tab in &self.tabs {
+            if let CustomMainTabKind::RepoVersion {
+                editor: Some(ed), ..
+            } = &tab.kind
+            {
+                ed.update(cx, |ed, cx| ed.invalidate_layout_for_style_change(cx));
+            }
+        }
+    }
+
+    pub(super) fn set_editors_soft_wrap(&self, on: bool, cx: &mut Context<DesktopView>) {
+        for tab in &self.tabs {
+            if let CustomMainTabKind::RepoVersion {
+                editor: Some(ed), ..
+            } = &tab.kind
+            {
+                ed.update(cx, |ed, cx| ed.set_soft_wrap(on, cx));
+            }
+        }
+    }
+
+    pub(super) fn set_editors_line_numbers(&self, on: bool, cx: &mut Context<DesktopView>) {
+        for tab in &self.tabs {
+            if let CustomMainTabKind::RepoVersion {
+                editor: Some(ed), ..
+            } = &tab.kind
+            {
+                ed.update(cx, |ed, cx| ed.set_show_line_numbers(on, cx));
+            }
+        }
+    }
+
+    pub(super) fn set_editors_git_markers(&self, on: bool, cx: &mut Context<DesktopView>) {
+        for tab in &self.tabs {
+            if let CustomMainTabKind::RepoVersion {
+                editor: Some(ed), ..
+            } = &tab.kind
+            {
+                ed.update(cx, |ed, cx| ed.set_show_git_markers(on, cx));
+            }
+        }
     }
 }
 
@@ -1246,6 +1291,7 @@ impl DesktopView {
                 applying_block: false,
                 error: None,
                 empty_notice: None,
+                ignored_ws_empty: false,
                 raw_diff: None,
                 diff_applicable: false,
                 local_file_exists: false,
@@ -1326,6 +1372,7 @@ impl DesktopView {
                 applying_block: false,
                 error: None,
                 empty_notice: None,
+                ignored_ws_empty: false,
                 raw_diff: None,
                 diff_applicable: false,
                 local_file_exists: false,
@@ -1428,28 +1475,22 @@ impl DesktopView {
         }) else {
             return;
         };
+        let ignore_whitespace = self.diff_ignore_whitespace;
         cx.spawn(async move |this, cx| {
             let root = target.root.clone();
+            let options = history::DiffQueryOptions {
+                full_context,
+                ignore_whitespace,
+            };
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     if let Some(p_oid) = parent_oid.as_deref()
                         && let Some(oid) = oids.first()
                     {
-                        history::file_diff_to_parent_with_context(
-                            &root,
-                            p_oid,
-                            oid,
-                            &file,
-                            full_context,
-                        )
+                        history::file_diff_to_parent_with_options(&root, p_oid, oid, &file, options)
                     } else {
-                        history::file_diff_for_commits_with_context(
-                            &root,
-                            &oids,
-                            &file,
-                            full_context,
-                        )
+                        history::file_diff_for_commits_with_options(&root, &oids, &file, options)
                     }
                 })
                 .await;
@@ -1463,6 +1504,7 @@ impl DesktopView {
                         loading,
                         error,
                         empty_notice,
+                        ignored_ws_empty,
                         raw_diff,
                         request_seq,
                         patch,
@@ -1479,6 +1521,7 @@ impl DesktopView {
                             *error = None;
                             *raw_diff = None;
                             *patch = None;
+                            *ignored_ws_empty = ignore_whitespace;
                             *empty_notice = Some(
                                 tr("此文件没有文本差异", "No text diff for this file").to_owned(),
                             );
@@ -1489,12 +1532,14 @@ impl DesktopView {
                             let rc = Rc::new(parsed);
                             *error = None;
                             *empty_notice = None;
+                            *ignored_ws_empty = false;
                             *raw_diff = Some(diff_text);
                             *patch = Some(rc.clone());
                             highlight_job = Some((rc, job));
                         }
                         Err(e) => {
                             *error = Some(e);
+                            *ignored_ws_empty = false;
                             *raw_diff = None;
                             *patch = None;
                         }
@@ -1583,6 +1628,7 @@ impl DesktopView {
                 applying_block: false,
                 error: None,
                 empty_notice: None,
+                ignored_ws_empty: false,
                 raw_diff: None,
                 diff_applicable: false,
                 local_file_exists: false,
@@ -1636,18 +1682,23 @@ impl DesktopView {
         }) else {
             return;
         };
+        let ignore_whitespace = self.diff_ignore_whitespace;
         cx.spawn(async move |this, cx| {
             let root = target.root.clone();
+            let options = history::DiffQueryOptions {
+                full_context,
+                ignore_whitespace,
+            };
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    history::diff_commit_file_with_local_with_context(
+                    history::diff_commit_file_with_local_with_options(
                         &root,
                         &oids,
                         &file,
                         use_before,
                         parent_oid.as_deref(),
-                        full_context,
+                        options,
                     )
                 })
                 .await;
@@ -1664,6 +1715,7 @@ impl DesktopView {
                         applying_block,
                         error,
                         empty_notice,
+                        ignored_ws_empty,
                         raw_diff,
                         diff_applicable,
                         local_file_exists,
@@ -1698,6 +1750,7 @@ impl DesktopView {
                                 *raw_diff = None;
                                 *diff_applicable = false;
                                 *patch = None;
+                                *ignored_ws_empty = false;
                                 *empty_notice = Some(
                                     tr(
                                         "所选修订与当前本地工作区均不存在此文件",
@@ -1710,6 +1763,7 @@ impl DesktopView {
                                 *raw_diff = None;
                                 *diff_applicable = false;
                                 *patch = None;
+                                *ignored_ws_empty = ignore_whitespace;
                                 *empty_notice = Some(
                                     tr(
                                         "所选版本与当前本地文件内容完全一致（无差异）",
@@ -1718,12 +1772,14 @@ impl DesktopView {
                                     .to_owned(),
                                 );
                             } else {
-                                let applicable = diff_apply::is_diff_applicable(&cmp.diff);
+                                let applicable = !ignore_whitespace
+                                    && diff_apply::is_diff_applicable(&cmp.diff);
                                 let (parsed, job) =
                                     ParsedPatch::for_path_async(&cmp.diff, Some(path.as_path()));
                                 let rc = Rc::new(parsed);
                                 *error = None;
                                 *empty_notice = None;
+                                *ignored_ws_empty = false;
                                 *diff_applicable = applicable;
                                 *raw_diff = Some(cmp.diff);
                                 *patch = Some(rc.clone());
@@ -1732,6 +1788,7 @@ impl DesktopView {
                         }
                         Err(e) => {
                             *error = Some(e);
+                            *ignored_ws_empty = false;
                             *raw_diff = None;
                             *diff_applicable = false;
                             *local_file_exists = false;
@@ -1792,6 +1849,39 @@ impl DesktopView {
         }
     }
 
+    pub(super) fn refresh_all_custom_diff_tabs(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self
+            .custom_tabs
+            .tabs
+            .iter()
+            .filter_map(|tab| matches!(tab.kind, CustomMainTabKind::Diff { .. }).then_some(tab.id))
+            .collect();
+        for id in ids {
+            self.refresh_custom_diff_tab(id, cx);
+        }
+    }
+
+    pub(super) fn rebuild_custom_diff_patches_for_tab_size(&mut self, cx: &mut Context<Self>) {
+        let mut jobs = Vec::new();
+        for tab in &mut self.custom_tabs.tabs {
+            if let CustomMainTabKind::Diff {
+                path,
+                raw_diff: Some(raw),
+                patch,
+                ..
+            } = &mut tab.kind
+            {
+                let (parsed, job) = ParsedPatch::for_path_async(raw, Some(path.as_path()));
+                let rc = Rc::new(parsed);
+                *patch = Some(rc.clone());
+                jobs.push((rc, job));
+            }
+        }
+        for (rc, job) in jobs {
+            self.schedule_patch_highlight(&rc, job, cx);
+        }
+    }
+
     /// Apply a single diff block from the left (historical revision) into the local working-tree file,
     /// pushing a byte-exact undo snapshot and seamlessly reloading the diff without losing scroll position.
     pub(super) fn apply_custom_diff_block(
@@ -1801,7 +1891,7 @@ impl DesktopView {
         append: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.daily_can_write() {
+        if !self.daily_can_write() || self.diff_ignore_whitespace {
             return;
         }
         let Some((target, oids, file, use_before, parent_oid, local_path, raw_diff)) = ({
@@ -1811,6 +1901,7 @@ impl DesktopView {
             let CustomMainTabKind::Diff {
                 loading,
                 applying_block,
+                diff_applicable,
                 raw_diff,
                 source,
                 ..
@@ -1818,7 +1909,7 @@ impl DesktopView {
             else {
                 return;
             };
-            if *loading || *applying_block {
+            if *loading || *applying_block || !*diff_applicable {
                 return;
             }
             let DiffTabSource::LocalCompare {
@@ -2196,6 +2287,7 @@ impl DesktopView {
                 applying_block,
                 error,
                 empty_notice,
+                ignored_ws_empty,
                 diff_applicable,
                 local_file_exists,
                 full_context,
@@ -2243,7 +2335,8 @@ impl DesktopView {
                         oids.len() <= 1 || self.workspace.changes_contiguous
                     }
                 };
-                let can_apply_blocks = local_actions.is_some() && *diff_applicable;
+                let can_apply_blocks =
+                    local_actions.is_some() && *diff_applicable && !self.diff_ignore_whitespace;
                 let writable = self.daily_can_write();
                 let refresh_enabled = !*loading && !*applying_block;
                 let undo_enabled = undo_count > 0 && writable && refresh_enabled;
@@ -2396,6 +2489,7 @@ impl DesktopView {
                             )
                         })
                     })
+                    .child(self.diff_whitespace_controls("custom-diff-ws", true, cx))
                     .child(self.diff_context_toggle(
                         "custom-diff-context",
                         *full_context,
@@ -2463,6 +2557,7 @@ impl DesktopView {
                     *loading,
                     error,
                     empty_notice,
+                    *ignored_ws_empty,
                     patch,
                     *full_context,
                     can_full_context,
@@ -2726,6 +2821,7 @@ impl DesktopView {
         loading: bool,
         error: &Option<String>,
         empty_notice: &Option<String>,
+        ignored_ws_empty: bool,
         patch: &Option<Rc<ParsedPatch>>,
         full_context: bool,
         can_full_context: bool,
@@ -2794,9 +2890,17 @@ impl DesktopView {
                 right_label,
                 actions,
                 on_expand_omitted,
+                Some(self.diff_selection_host(cx)),
             )
         } else if loading {
             empty(tr("正在计算差异…", "Computing diff…")).into_any_element()
+        } else if ignored_ws_empty && self.diff_ignore_whitespace {
+            let empty_id = if list_id.starts_with("fullscreen") {
+                "fs-custom-diff-ws-empty"
+            } else {
+                "custom-diff-ws-empty"
+            };
+            self.diff_ignored_whitespace_empty(empty_id, cx)
         } else {
             empty(
                 empty_notice
@@ -2815,12 +2919,10 @@ impl DesktopView {
                 .size_full()
                 .bg(rgb(theme().panel))
                 .child(
-                    self.fullscreen_header_shell()
-                        .child(
-                            self.fullscreen_drag_region()
-                                .child(elide(tr("文件对比", "File Diff")).flex_1().min_w_0()),
-                        )
-                        .child(self.fullscreen_exit_button(cx)),
+                    self.fullscreen_header_shell(cx).child(
+                        self.fullscreen_drag_region()
+                            .child(elide(tr("文件对比", "File Diff")).flex_1().min_w_0()),
+                    ),
                 )
                 .child(empty(tr("对比标签页已关闭", "Diff tab is closed")));
         };
@@ -2833,6 +2935,7 @@ impl DesktopView {
             applying_block,
             error,
             empty_notice,
+            ignored_ws_empty,
             diff_applicable,
             local_file_exists,
             full_context,
@@ -2849,12 +2952,10 @@ impl DesktopView {
                 .size_full()
                 .bg(rgb(theme().panel))
                 .child(
-                    self.fullscreen_header_shell()
-                        .child(
-                            self.fullscreen_drag_region()
-                                .child(elide(tr("文件对比", "File Diff")).flex_1().min_w_0()),
-                        )
-                        .child(self.fullscreen_exit_button(cx)),
+                    self.fullscreen_header_shell(cx).child(
+                        self.fullscreen_drag_region()
+                            .child(elide(tr("文件对比", "File Diff")).flex_1().min_w_0()),
+                    ),
                 )
                 .child(empty(tr("不支持全屏的标签页类型", "Unsupported tab kind")));
         };
@@ -2901,7 +3002,7 @@ impl DesktopView {
         let undo_enabled = undo_count > 0 && writable && refresh_enabled;
 
         let header = self
-            .fullscreen_header_shell()
+            .fullscreen_header_shell(cx)
             .child(
                 command_button("fs-custom-diff-prev", "↑", false, diff_count > 0)
                     .h(px(23.))
@@ -3045,6 +3146,7 @@ impl DesktopView {
                     )
                 })
             })
+            .child(self.diff_whitespace_controls("fs-custom-diff-ws", true, cx))
             .child(self.diff_context_toggle(
                 "fs-custom-diff-context",
                 *full_context,
@@ -3055,8 +3157,7 @@ impl DesktopView {
                 },
                 cx,
             ))
-            .child(self.diff_mode_toggle("fs-custom-diff-mode", cx))
-            .child(self.fullscreen_exit_button(cx));
+            .child(self.diff_mode_toggle("fs-custom-diff-mode", cx));
 
         let body = self.render_custom_diff_body(
             tab_id,
@@ -3064,6 +3165,7 @@ impl DesktopView {
             *loading,
             error,
             empty_notice,
+            *ignored_ws_empty,
             patch,
             *full_context,
             can_full_context,
@@ -3635,10 +3737,10 @@ impl DesktopView {
                 .border_1()
                 .border_color(rgb(theme().border))
                 .p(px(8.))
-                .font_family(crate::ui::history::mono_font())
-                .font_weight(crate::ui::history::code_font_weight())
-                .text_size(crate::ui::history::code_px(11.5))
-                .line_height(crate::ui::history::code_px(17.))
+                .font_family(super::history::code_font())
+                .font_weight(super::history::code_font_weight())
+                .text_size(px(githalo::code_style::font_size_px()))
+                .line_height(px(githalo::code_style::row_height_px()))
                 .text_color(rgb(theme().text))
                 .child(snippet)
                 .into_any_element()

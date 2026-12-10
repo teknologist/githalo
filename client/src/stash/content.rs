@@ -56,9 +56,26 @@ pub fn diff_with_context(
     file: &StashFile,
     full_context: bool,
 ) -> Result<String, String> {
+    diff_with_options(
+        target,
+        entry,
+        file,
+        history::DiffQueryOptions {
+            full_context,
+            ignore_whitespace: false,
+        },
+    )
+}
+
+pub fn diff_with_options(
+    target: &WorktreeTarget,
+    entry: &StashEntry,
+    file: &StashFile,
+    options: history::DiffQueryOptions,
+) -> Result<String, String> {
     let parents = StashParents::read(target, entry)?;
     let mut command = parents.comparison(&target.root, &entry.oid, file.part)?;
-    history::file_diff_from_with_context(&mut command, &file.change, full_context)
+    history::file_diff_from_with_options(&mut command, &file.change, options)
 }
 
 impl StashParents {

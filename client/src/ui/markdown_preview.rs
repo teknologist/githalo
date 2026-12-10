@@ -811,14 +811,16 @@ fn render_code_block(
                     div()
                         .flex()
                         .flex_col()
-                        .font_family(mono_font())
-                        .font_weight(crate::ui::history::code_font_weight())
-                        .text_size(crate::ui::history::code_rems(0.8125))
-                        .line_height(crate::ui::history::code_rems(1.48))
+                        .font_family(super::history::code_font())
+                        .font_weight(super::history::code_font_weight())
+                        .text_size(px(githalo::code_style::font_size_px()))
+                        .line_height(px(githalo::code_style::row_height_px()))
                         .text_color(rgb(t.text))
                         .children(lines.iter().map(|line| {
                             if line.text.is_empty() {
-                                div().h(rems(1.48)).into_any_element()
+                                div()
+                                    .h(px(githalo::code_style::row_height_px()))
+                                    .into_any_element()
                             } else if line.spans.is_empty() {
                                 div()
                                     .whitespace_nowrap()

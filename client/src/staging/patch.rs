@@ -1,3 +1,4 @@
+use crate::wsl::GitCommandExt as _;
 use std::{
     collections::BTreeSet,
     hash::{DefaultHasher, Hasher},
@@ -14,10 +15,13 @@ const PREVIEW_LIMIT: usize = 512 * 1024;
 pub(super) const FULL_PREVIEW_LIMIT: usize = 4 * 1024 * 1024;
 
 pub(super) fn diff_args(command: &mut Command) {
-    diff_args_with_context(command, false);
+    diff_args_with_options(command, crate::history::DiffQueryOptions::default());
 }
 
-pub(super) fn diff_args_with_context(command: &mut Command, full_context: bool) {
+pub(super) fn diff_args_with_options(
+    command: &mut Command,
+    options: crate::history::DiffQueryOptions,
+) {
     command
         .args(["-c", "diff.suppressBlankEmpty=false", "diff"])
         .args([
@@ -31,7 +35,7 @@ pub(super) fn diff_args_with_context(command: &mut Command, full_context: bool) 
             "--diff-algorithm=myers",
             "--no-indent-heuristic",
             "--inter-hunk-context=0",
-            if full_context {
+            if options.full_context {
                 "--unified=999999"
             } else {
                 "--unified=3"
@@ -39,6 +43,9 @@ pub(super) fn diff_args_with_context(command: &mut Command, full_context: bool) 
             "--submodule=short",
             "--ignore-submodules=none",
         ]);
+    if options.ignore_whitespace {
+        command.arg("--ignore-all-space");
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -62,7 +69,7 @@ pub(super) fn read_preview_with_limit(
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .git_spawn()
         .map_err(io_error)?;
     let mut stdout = child.stdout.take().expect("piped Git stdout");
     let (preview, output) = std::thread::scope(|scope| {

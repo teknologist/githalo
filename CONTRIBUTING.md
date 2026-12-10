@@ -59,7 +59,10 @@ cargo test --release --locked --no-default-features --test integration first_rel
 ## Architecture Overview
 
 - `client/src/worktree.rs` — Canonical worktree identity (`WorktreeId` + path generation)
-- `client/src/platform.rs` — Cross-platform OS utilities (path display, file manager reveal, Windows process window handling)
+- `client/src/platform.rs` — Cross-platform OS utilities (path display, file manager reveal, Windows/WSL terminal & process window handling)
+- `client/src/wsl.rs` — Zero-I/O Windows WSL2 UNC/POSIX path translation, `WSLENV` whitelisting, and windowless `wsl.exe --exec` command routing
+- `client/src/git_env.rs` — Global & per-repository Git executable routing (parent-to-subrepo inheritance), async version probing, and GUI `PATH` fallback
+- `client/src/code_style.rs` — Lock-free global code typography snapshot (font family, size, line height, tab width) shared across diffs and the built-in editor
 - `client/src/registry.rs` — SQLite persistence for repositories, groups, memberships, and verified fetch records
 - `client/src/git.rs` — Read-only status (`ahead/behind`, detached HEAD, upstream checks) and concurrent Fetch
 - `client/src/history.rs` — Commit graph, diff parsing, file history, blame, revision comparison, structured filtering

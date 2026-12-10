@@ -7,9 +7,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use githalo::branch_ops::PullStrategy;
+use githalo::code_style::{
+    self, CodeLineHeight, DEFAULT_CODE_FONT_SIZE, DEFAULT_CODE_FONT_WEIGHT, DEFAULT_TAB_SIZE,
+    MAX_CODE_FONT_SIZE, MIN_CODE_FONT_SIZE,
+};
 use githalo::git_env::{
-    GitBinarySettings, GitProbeResult, effective_override_for, probe_git_executable,
-    resolve_git_executable,
+    GitBinarySettings, GitProbeResult, compile_settings, effective_override_for,
+    explicit_override_roots, probe_git_executable, probe_git_executable_for_repo,
 };
 use githalo::history::ChangedFile;
 use githalo::i18n::{
@@ -28,7 +32,7 @@ use gpui::{
 
 use super::components::*;
 use super::file_icons::file_type_icon;
-use super::history::mono_font;
+use super::history::{code_font, mono_font};
 use super::operations::review_detail;
 use super::overlay::{Dialog, Overlay, dialog_heading};
 use super::{Confirm, DesktopView, TextField, text_field};
@@ -37,6 +41,7 @@ use super::{Confirm, DesktopView, TextField, text_field};
 pub(super) enum SettingsSection {
     #[default]
     Appearance,
+    CodeAndDiff,
     General,
     Updates,
     Workspace,
@@ -48,6 +53,10 @@ pub(super) struct CloneRepoForm {
     pub(super) url_input: Entity<TextField>,
     pub(super) dest_input: Entity<TextField>,
     pub(super) branch_input: Entity<TextField>,
+    /// 最近一次由默认目录自动填入 `dest_input` 的文本，用于区分自动同步与手动修改。
+    pub(super) last_auto_dest: Option<String>,
+    /// 用户是否已手动编辑或浏览指定目标目录；为 true 时不再随 URL 变动覆写。
+    pub(super) dest_customized: bool,
     pub(super) error: Option<SharedString>,
 }
 
@@ -410,6 +419,8 @@ impl DesktopView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let default_dir = self.default_clone_dir.trim().to_owned();
+        let last_auto_dest = (!default_dir.is_empty()).then(|| default_dir.clone());
         let url_input = cx.new(|cx| {
             TextField::new(
                 tr(
@@ -427,7 +438,7 @@ impl DesktopView {
                     "目标空目录路径（绝对路径）",
                     "Empty destination directory (absolute path)",
                 ),
-                String::new(),
+                default_dir,
                 false,
                 cx,
             )
@@ -443,18 +454,155 @@ impl DesktopView {
                 cx,
             )
         });
+        cx.subscribe(&url_input, |view, field, _: &text_field::Changed, cx| {
+            view.sync_clone_destination_from_url(&field, cx);
+        })
+        .detach();
+        cx.subscribe(&dest_input, |view, field, _: &text_field::Changed, cx| {
+            view.handle_clone_destination_edited(&field, cx);
+        })
+        .detach();
         self.open_confirmation(
             Dialog::CloneRepo(CloneRepoForm {
                 group,
                 url_input: url_input.clone(),
                 dest_input,
                 branch_input,
+                last_auto_dest,
+                dest_customized: false,
                 error: None,
             }),
             window,
             cx,
         );
         url_input.focus_handle(cx).focus(window, cx);
+    }
+
+    fn handle_clone_destination_edited(
+        &mut self,
+        field: &Entity<TextField>,
+        cx: &mut Context<Self>,
+    ) {
+        let current = field.read(cx).text().to_owned();
+        let Some(Overlay::Dialog(Dialog::CloneRepo(form))) = &mut self.overlay else {
+            return;
+        };
+        if form.dest_input != *field {
+            return;
+        }
+        if form.last_auto_dest.as_deref() == Some(current.as_str()) {
+            return;
+        }
+        if current.trim().is_empty() {
+            form.dest_customized = false;
+            form.last_auto_dest = None;
+        } else {
+            form.dest_customized = true;
+        }
+    }
+
+    fn sync_clone_destination_from_url(
+        &mut self,
+        field: &Entity<TextField>,
+        cx: &mut Context<Self>,
+    ) {
+        let default_dir = self.default_clone_dir.trim().to_owned();
+        if default_dir.is_empty() {
+            return;
+        }
+        let url = field.read(cx).text().trim().to_owned();
+        let Some(Overlay::Dialog(Dialog::CloneRepo(form))) = &mut self.overlay else {
+            return;
+        };
+        if form.url_input != *field || form.dest_customized {
+            return;
+        }
+        let next_dest = githalo::repo_admin::build_default_clone_destination(&default_dir, &url)
+            .unwrap_or(default_dir);
+        if form.dest_input.read(cx).text() == next_dest {
+            form.last_auto_dest = Some(next_dest);
+            return;
+        }
+        let dest_input = form.dest_input.clone();
+        form.last_auto_dest = Some(next_dest.clone());
+        dest_input.update(cx, |dest, cx| dest.set_text(next_dest, cx));
+    }
+
+    fn browse_clone_destination(&mut self, cx: &mut Context<Self>) {
+        if self.path_prompt_open {
+            return;
+        }
+        self.path_prompt_open = true;
+        self.suppress_activation_reload(Duration::from_secs(2));
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr("选择克隆目标目录", "Select Clone Destination").into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let result = prompt.await;
+            let _ = view.update(cx, |view, cx| {
+                view.path_prompt_open = false;
+                view.suppress_activation_reload(Duration::from_millis(1500));
+                if let Ok(Ok(Some(paths))) = result
+                    && let Some(picked) = paths.into_iter().next()
+                {
+                    let url = if let Some(Overlay::Dialog(Dialog::CloneRepo(form))) = &view.overlay
+                    {
+                        form.url_input.read(cx).text().trim().to_owned()
+                    } else {
+                        String::new()
+                    };
+                    if let Some(Overlay::Dialog(Dialog::CloneRepo(form))) = &mut view.overlay {
+                        let resolved =
+                            githalo::repo_admin::resolve_picked_clone_destination(&picked, &url);
+                        let dest_input = form.dest_input.clone();
+                        form.dest_customized = true;
+                        form.last_auto_dest = None;
+                        form.error = None;
+                        dest_input.update(cx, |field, cx| {
+                            field.set_text(resolved.to_string_lossy().into_owned(), cx);
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn browse_init_directory(&mut self, cx: &mut Context<Self>) {
+        if self.path_prompt_open {
+            return;
+        }
+        self.path_prompt_open = true;
+        self.suppress_activation_reload(Duration::from_secs(2));
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr("选择新仓库目录", "Select Repository Directory").into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let result = prompt.await;
+            let _ = view.update(cx, |view, cx| {
+                view.path_prompt_open = false;
+                view.suppress_activation_reload(Duration::from_millis(1500));
+                if let Ok(Ok(Some(paths))) = result
+                    && let Some(picked) = paths.into_iter().next()
+                    && let Some(Overlay::Dialog(Dialog::InitRepo(form))) = &mut view.overlay
+                {
+                    let dir_input = form.dir_input.clone();
+                    form.error = None;
+                    dir_input.update(cx, |field, cx| {
+                        field.set_text(picked.to_string_lossy().into_owned(), cx);
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn open_init_dialog(
@@ -536,6 +684,7 @@ impl DesktopView {
 
     pub(super) fn clone_repo_dialog(&self, form: &CloneRepoForm, cx: &mut Context<Self>) -> Div {
         let enabled = !self.workspace.repo_ops.admin_busy;
+        let has_default_dir = !self.default_clone_dir.trim().is_empty();
         div()
             .key_context("GroupNameDialog")
             .flex()
@@ -555,11 +704,55 @@ impl DesktopView {
             .child(form.url_input.clone())
             .child(
                 div()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(tr("本地目标目录", "Destination directory")),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(tr("本地目标目录", "Destination directory")),
+                    )
+                    .when(has_default_dir && !form.dest_customized, |row| {
+                        row.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme().subtle))
+                                .child(tr(
+                                    "已按默认仓库目录自动补全",
+                                    "Auto-filled from default directory",
+                                )),
+                        )
+                    }),
             )
-            .child(form.dest_input.clone())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().flex_1().min_w_0().child(form.dest_input.clone()))
+                    .child(
+                        text_button("clone-browse-dest", tr("浏览…", "Browse…"), false)
+                            .when(!enabled, |btn| btn.opacity(0.5))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if !view.workspace.repo_ops.admin_busy {
+                                    view.browse_clone_destination(cx);
+                                }
+                            })),
+                    ),
+            )
+            .when(!has_default_dir, |col| {
+                col.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme().subtle))
+                        .child(tr(
+                            "提示：可在「偏好设置 → Git 设置」中配置默认本地仓库目录",
+                            "Tip: Set a default repository directory in Settings → Git",
+                        )),
+                )
+            })
             .child(
                 div()
                     .text_size(px(12.))
@@ -595,7 +788,7 @@ impl DesktopView {
             return;
         }
         let url = form.url_input.read(cx).text().trim().to_owned();
-        let dest = form.dest_input.read(cx).text().trim().to_owned();
+        let dest = githalo::platform::repository_path_input(form.dest_input.read(cx).text());
         let branch = form.branch_input.read(cx).text().trim().to_owned();
         if url.is_empty() {
             form.error = Some(tr("请输入仓库地址", "Enter a repository URL").into());
@@ -635,7 +828,22 @@ impl DesktopView {
                     .font_weight(FontWeight::MEDIUM)
                     .child(tr("仓库目录", "Repository directory")),
             )
-            .child(form.dir_input.clone())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().flex_1().min_w_0().child(form.dir_input.clone()))
+                    .child(
+                        text_button("init-browse-dir", tr("浏览…", "Browse…"), false)
+                            .when(!enabled, |btn| btn.opacity(0.5))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if !view.workspace.repo_ops.admin_busy {
+                                    view.browse_init_directory(cx);
+                                }
+                            })),
+                    ),
+            )
             .child(
                 div()
                     .text_size(px(12.))
@@ -667,7 +875,7 @@ impl DesktopView {
         if form.dir_input.read(cx).is_composing() || form.branch_input.read(cx).is_composing() {
             return;
         }
-        let dir = form.dir_input.read(cx).text().trim().to_owned();
+        let dir = githalo::platform::repository_path_input(form.dir_input.read(cx).text());
         let branch = form.branch_input.read(cx).text().trim().to_owned();
         if dir.is_empty() {
             form.error = Some(tr("请输入目标目录路径", "Enter a directory path").into());
@@ -1234,7 +1442,7 @@ impl DesktopView {
                         )
                         .child(
                             div()
-                                .w(px(52.))
+                                .w(px(githalo::code_style::diff_gutter_num_width_px() + 12.0))
                                 .pr(px(8.))
                                 .flex_shrink_0()
                                 .border_l_1()
@@ -1456,7 +1664,7 @@ impl DesktopView {
                                     Some(
                                         div()
                                             .id(("blame-row", raw_idx))
-                                            .h(px(22.))
+                                            .h(px(githalo::code_style::row_height_px()))
                                             .w_full()
                                             .flex()
                                             .items_center()
@@ -1538,7 +1746,7 @@ impl DesktopView {
                                             // Line number gutter
                                             .child(
                                                 div()
-                                                    .w(px(52.))
+                                                    .w(px(githalo::code_style::diff_gutter_num_width_px() + 12.0))
                                                     .h_full()
                                                     .pr(px(8.))
                                                     .flex_shrink_0()
@@ -1550,7 +1758,7 @@ impl DesktopView {
                                                     .border_r_1()
                                                     .border_color(rgb(t.editor_gutter_border))
                                                     .font_family(mono_font())
-                                                    .text_size(px(11.))
+                                                    .text_size(px(githalo::code_style::diff_gutter_font_size_px()))
                                                     .text_color(rgb(t.editor_line_num))
                                                     .child(row.line_no_str.clone()),
                                             )
@@ -1564,8 +1772,9 @@ impl DesktopView {
                                                     .flex()
                                                     .items_center()
                                                     .overflow_hidden()
-                                                    .font_family(mono_font())
-                                                    .text_size(px(12.))
+                                                    .font_family(super::history::code_font())
+                                                    .font_weight(super::history::code_font_weight())
+                                                    .text_size(px(githalo::code_style::font_size_px()))
                                                     .text_color(rgb(t.text))
                                                     .child(code_el),
                                             )
@@ -1618,6 +1827,7 @@ impl DesktopView {
                     let file_path = dialog.path.clone();
                     let target_wt = dialog.target.clone();
                     let weak_view = cx.entity().downgrade();
+                    let now = chrono::Local::now();
 
                     let list = uniform_list(
                         "file-inspect-history-list",
@@ -1724,7 +1934,9 @@ impl DesktopView {
                                                             )
                                                             .child(c.author.clone())
                                                             .child("·")
-                                                            .child(c.date.clone()),
+                                                            .child(githalo::history::format_commit_time(
+                                                                c, &now,
+                                                            )),
                                                     ),
                                             )
                                             .child(
@@ -2369,7 +2581,7 @@ impl DesktopView {
                                 };
                                 Some(
                                     div()
-                                        .h(px(18.))
+                                        .h(px(githalo::code_style::row_height_px()))
                                         .px(px(6.))
                                         .whitespace_nowrap()
                                         .overflow_hidden()
@@ -2404,10 +2616,10 @@ impl DesktopView {
                     .border_1()
                     .border_color(rgb(theme().border))
                     .p(px(6.))
-                    .font_family(crate::ui::history::mono_font())
-                    .font_weight(crate::ui::history::code_font_weight())
-                    .text_size(crate::ui::history::code_px(11.5))
-                    .line_height(crate::ui::history::code_px(18.))
+                    .font_family(super::history::code_font())
+                    .font_weight(super::history::code_font_weight())
+                    .text_size(px(githalo::code_style::font_size_px()))
+                    .line_height(px(githalo::code_style::row_height_px()))
                     .child(right_content);
 
                 div()
@@ -2844,7 +3056,20 @@ impl DesktopView {
 
     pub(super) fn open_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_global_git_probe(cx);
+        if self.settings_section == SettingsSection::CodeAndDiff {
+            self.ensure_monospace_fonts_cached(window);
+        }
         self.open_confirmation(Dialog::Settings, window, cx);
+    }
+
+    pub(super) fn open_code_diff_settings_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_section = SettingsSection::CodeAndDiff;
+        self.ensure_monospace_fonts_cached(window);
+        self.open_settings_dialog(window, cx);
     }
 
     /// 后台异步探测当前全局 Git 版本，避免在设置页 render 热路径阻塞主线程。
@@ -2879,13 +3104,9 @@ impl DesktopView {
         if let Some(val) = self.repo_git_paths.get(direct.as_ref()) {
             return Some((direct.into_owned(), val.clone()));
         }
-        if let Ok(canon) = std::fs::canonicalize(root) {
-            let canon_str = canon.to_string_lossy();
-            if let Some(val) = self.repo_git_paths.get(canon_str.as_ref()) {
-                return Some((canon_str.into_owned(), val.clone()));
-            }
-        }
-        None
+        let explicit = effective_override_for(root).filter(|entry| !entry.inherited)?;
+        let value = self.repo_git_paths.get(&explicit.matched_repo_root)?;
+        Some((explicit.matched_repo_root, value.clone()))
     }
 
     fn remove_repo_git_override_keys(&mut self, root: &Path) -> bool {
@@ -2893,13 +3114,8 @@ impl DesktopView {
             .repo_git_paths
             .remove(root.to_string_lossy().as_ref())
             .is_some();
-        if let Ok(canon) = std::fs::canonicalize(root)
-            && self
-                .repo_git_paths
-                .remove(canon.to_string_lossy().as_ref())
-                .is_some()
-        {
-            removed = true;
+        for key in explicit_override_roots(root) {
+            removed |= self.repo_git_paths.remove(&key).is_some();
         }
         removed
     }
@@ -2909,11 +3125,26 @@ impl DesktopView {
             default_git_path: self.git_path.clone(),
             repo_git_paths: self.repo_git_paths.clone(),
         };
-        githalo::git_env::apply_settings(&settings);
+        self.git_settings_generation = self.git_settings_generation.wrapping_add(1);
+        let generation = self.git_settings_generation;
         self.save_preferences();
-        self.refresh_global_git_probe(cx);
-        self.notice = Some(notice);
-        self.dispatch(Action::Reload, cx);
+        let build = cx
+            .background_executor()
+            .spawn(async move { compile_settings(&settings) });
+        cx.spawn(async move |view, cx| {
+            let routing = build.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.git_settings_generation != generation {
+                    return;
+                }
+                routing.apply();
+                view.refresh_global_git_probe(cx);
+                view.notice = Some(notice);
+                view.dispatch(Action::Reload, cx);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -2980,7 +3211,7 @@ impl DesktopView {
     ) {
         match target {
             FontTarget::Interface => self.set_ui_font(name, cx),
-            FontTarget::Code => self.set_code_font(name, cx),
+            FontTarget::Code => self.set_code_font_family(name, cx),
         }
         self.open_settings_dialog(window, cx);
     }
@@ -2993,7 +3224,7 @@ impl DesktopView {
         let target = dialog.target;
         let (title, current) = match target {
             FontTarget::Interface => (tr("界面字体", "Interface Font"), self.ui_font.clone()),
-            FontTarget::Code => (tr("代码字体", "Code Font"), self.code_font.clone()),
+            FontTarget::Code => (tr("代码字体", "Code Font"), self.code_font_family.clone()),
         };
         let query = dialog.filter.read(cx).text().trim().to_lowercase();
         let matches: Arc<Vec<SharedString>> = Arc::new(
@@ -3129,7 +3360,15 @@ impl DesktopView {
                 .unwrap_or_default(),
             None => self.git_path.clone(),
         };
-        let placeholder = if cfg!(windows) {
+        let is_wsl_repo = repo
+            .as_ref()
+            .is_some_and(|(_, _, root)| githalo::wsl::is_wsl_path(root));
+        let placeholder = if is_wsl_repo {
+            tr(
+                "输入 WSL2 内的 Linux Git 路径（如 /usr/bin/git）；留空自动使用发行版默认 git",
+                "Linux git path inside WSL2 (e.g. /usr/bin/git); empty uses distro default",
+            )
+        } else if cfg!(windows) {
             tr(
                 "输入 Git 安装目录（如 C:\\Program Files\\Git）或 git.exe 路径；留空使用默认",
                 "Git install dir (e.g. C:\\Program Files\\Git) or git.exe; empty for default",
@@ -3168,9 +3407,12 @@ impl DesktopView {
         };
         dialog.probe_seq = dialog.probe_seq.wrapping_add(1);
         let seq = dialog.probe_seq;
+        let input_id = dialog.path_input.entity_id();
         dialog.probing = true;
+        dialog.probe_result = None;
         dialog.error = None;
         let raw = dialog.path_input.read(cx).text().to_owned();
+        let repo_root = dialog.repo.as_ref().map(|(_, _, root)| root.clone());
         cx.spawn(async move |view, cx| {
             if delay_ms > 0 {
                 cx.background_executor()
@@ -3181,7 +3423,8 @@ impl DesktopView {
                 .update(cx, |view, _| {
                     matches!(
                         &view.overlay,
-                        Some(Overlay::Dialog(Dialog::GitPathConfig(d))) if d.probe_seq == seq
+                        Some(Overlay::Dialog(Dialog::GitPathConfig(d)))
+                            if d.probe_seq == seq && d.path_input.entity_id() == input_id
                     )
                 })
                 .unwrap_or(false);
@@ -3192,17 +3435,24 @@ impl DesktopView {
             let _ = std::thread::Builder::new()
                 .name("githalo-git-dialog-probe".into())
                 .spawn(move || {
-                    let _ = tx.send_blocking(probe_git_executable(&raw));
+                    let _ =
+                        tx.send_blocking(probe_git_executable_for_repo(repo_root.as_deref(), &raw));
                 });
-            let Ok(result) = rx.recv().await else {
-                return;
-            };
+            let result = rx.recv().await.unwrap_or_else(|_| {
+                Err(tr(
+                    "无法完成 Git 版本检测",
+                    "Could not finish checking the Git version",
+                )
+                .into())
+            });
             let _ = view.update(cx, |view, cx| {
                 if let Some(Overlay::Dialog(Dialog::GitPathConfig(d))) = &mut view.overlay
                     && d.probe_seq == seq
+                    && d.path_input.entity_id() == input_id
                 {
                     d.probing = false;
                     d.probe_result = Some(result);
+                    d.error = None;
                     cx.notify();
                 }
             });
@@ -3211,6 +3461,11 @@ impl DesktopView {
     }
 
     fn browse_git_path(&mut self, pick_file: bool, cx: &mut Context<Self>) {
+        if self.path_prompt_open {
+            return;
+        }
+        self.path_prompt_open = true;
+        self.suppress_activation_reload(Duration::from_secs(2));
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: pick_file,
             directories: !pick_file,
@@ -3225,19 +3480,20 @@ impl DesktopView {
             ),
         });
         cx.spawn(async move |view, cx| {
-            let Ok(Ok(Some(paths))) = prompt.await else {
-                return;
-            };
-            let Some(picked) = paths.into_iter().next() else {
-                return;
-            };
+            let result = prompt.await;
             let _ = view.update(cx, |view, cx| {
-                if let Some(Overlay::Dialog(Dialog::GitPathConfig(d))) = &mut view.overlay {
+                view.path_prompt_open = false;
+                view.suppress_activation_reload(Duration::from_millis(1500));
+                if let Ok(Ok(Some(paths))) = result
+                    && let Some(picked) = paths.into_iter().next()
+                    && let Some(Overlay::Dialog(Dialog::GitPathConfig(d))) = &mut view.overlay
+                {
                     let text = picked.to_string_lossy().into_owned();
                     d.path_input
                         .update(cx, |field, cx| field.set_text(text, cx));
                     view.schedule_git_path_dialog_probe(0, cx);
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -3248,6 +3504,11 @@ impl DesktopView {
         dialog: &GitPathConfigDialog,
         cx: &mut Context<Self>,
     ) -> Div {
+        let wsl_distro = dialog
+            .repo
+            .as_ref()
+            .and_then(|(_, _, root)| githalo::wsl::parse_wsl_path(root))
+            .map(|w| w.distro);
         let (title, subtitle) = match &dialog.repo {
             Some((_, name, root)) => (
                 if is_zh() {
@@ -3255,7 +3516,9 @@ impl DesktopView {
                 } else {
                     format!("Configure Git Version · {name}")
                 },
-                root.to_string_lossy().into_owned(),
+                githalo::platform::display_path(root)
+                    .to_string_lossy()
+                    .into_owned(),
             ),
             None => (
                 tr("配置全局默认 Git 目录", "Configure Default Git Path").to_owned(),
@@ -3284,6 +3547,18 @@ impl DesktopView {
                         eff.matched_repo_root, eff.configured_git_path
                     )
                 }),
+                _ if wsl_distro.is_some() => {
+                    let distro = wsl_distro.as_deref().unwrap_or("WSL2");
+                    Some(if is_zh() {
+                        format!(
+                            "当前仓库位于 WSL2（{distro}），留空将自动调用该发行版内置 Git（不跟随 Windows 全局 Git）"
+                        )
+                    } else {
+                        format!(
+                            "WSL2 ({distro}) repository: empty automatically uses the distribution's native git (does not inherit Windows global Git)"
+                        )
+                    })
+                }
                 _ => Some(if !self.git_path.trim().is_empty() {
                     if is_zh() {
                         format!("当前跟随全局默认 Git：{}", self.git_path)
@@ -3329,7 +3604,16 @@ impl DesktopView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(theme().brand_text))
                             .child(if info.is_system_default {
-                                if is_zh() {
+                                if let Some(distro) = wsl_distro.as_deref() {
+                                    if is_zh() {
+                                        format!(
+                                            "已检测到 WSL2（{distro}）默认：{}",
+                                            info.version_line
+                                        )
+                                    } else {
+                                        format!("WSL2 ({distro}) default: {}", info.version_line)
+                                    }
+                                } else if is_zh() {
                                     format!("已检测到系统默认：{}", info.version_line)
                                 } else {
                                     format!("System default: {}", info.version_line)
@@ -3463,7 +3747,11 @@ impl DesktopView {
                             text_button(
                                 "git-path-reset-default",
                                 if dialog.repo.is_some() {
-                                    tr("取消项目覆盖", "Use Global Default")
+                                    if wsl_distro.is_some() {
+                                        tr("使用 WSL2 默认", "Use WSL2 Default")
+                                    } else {
+                                        tr("取消项目覆盖", "Use Global Default")
+                                    }
                                 } else {
                                     tr("恢复系统默认", "Use System PATH")
                                 },
@@ -3521,24 +3809,28 @@ impl DesktopView {
         let Some(Overlay::Dialog(Dialog::GitPathConfig(dialog))) = &self.overlay else {
             return;
         };
-        let raw = dialog.path_input.read(cx).text().trim().to_owned();
+        let input = dialog.path_input.read(cx);
+        if input.is_composing() {
+            return;
+        }
+        let raw = input.text().trim().to_owned();
         let repo = dialog.repo.clone();
         let return_to_settings = dialog.return_to_settings;
-        let probe_err = match &dialog.probe_result {
-            Some(Err(err)) if !dialog.probing => Some(err.clone()),
-            _ => None,
-        };
         if !raw.is_empty() {
-            if let Err(err) = resolve_git_executable(&raw) {
+            let error = match &dialog.probe_result {
+                Some(Ok(_)) => None,
+                Some(Err(error)) => Some(error.clone()),
+                None => Some(
+                    tr(
+                        "请等待 Git 版本检测完成",
+                        "Wait for the Git version check to finish",
+                    )
+                    .into(),
+                ),
+            };
+            if let Some(error) = error {
                 if let Some(Overlay::Dialog(Dialog::GitPathConfig(d))) = &mut self.overlay {
-                    d.error = Some(err.into());
-                    cx.notify();
-                }
-                return;
-            }
-            if let Some(err) = probe_err {
-                if let Some(Overlay::Dialog(Dialog::GitPathConfig(d))) = &mut self.overlay {
-                    d.error = Some(err.into());
+                    d.error = Some(error.into());
                     cx.notify();
                 }
                 return;
@@ -3594,6 +3886,11 @@ impl DesktopView {
                 tr("外观与语言", "Appearance & language"),
             ),
             (
+                SettingsSection::CodeAndDiff,
+                Icon::Compare,
+                tr("代码与差异", "Code & Diff"),
+            ),
+            (
                 SettingsSection::General,
                 Icon::Branch,
                 tr("Git 设置", "Git"),
@@ -3623,11 +3920,18 @@ impl DesktopView {
                     "Choose a theme, interface scale and display language",
                 ),
             ),
+            SettingsSection::CodeAndDiff => (
+                tr("代码与差异", "Code & Diff"),
+                tr(
+                    "统一配置代码字体、字号、行距、Tab 宽度、Diff 行为与编辑器默认项",
+                    "Configure code typography, tab width, diff behavior & editor defaults",
+                ),
+            ),
             SettingsSection::General => (
                 tr("Git 设置", "Git Settings"),
                 tr(
-                    "配置拉取策略、自动获取远端更新及 Git 安装目录",
-                    "Configure pull strategy, automatic fetch, and Git executables",
+                    "配置拉取策略、自动获取、默认仓库目录及 Git 安装路径",
+                    "Configure pull strategy, auto-fetch, default repository directory, and Git executables",
                 ),
             ),
             SettingsSection::Updates => (
@@ -3637,8 +3941,8 @@ impl DesktopView {
             SettingsSection::Workspace => (
                 tr("工作区与面板布局", "Workspace & Layout"),
                 tr(
-                    "自定义侧边栏分支抽屉、日志分栏及默认差异对比方式",
-                    "Customize branch panels, commit details, and default diff layout",
+                    "自定义侧边栏分支抽屉、日志分栏及提交详情位置",
+                    "Customize branch panels and commit details layout",
                 ),
             ),
             SettingsSection::Shortcuts => (
@@ -3755,8 +4059,11 @@ impl DesktopView {
                                     },
                                 ))
                                 .child(elide(label))
-                                .on_click(cx.listener(move |view, _, _, cx| {
+                                .on_click(cx.listener(move |view, _, window, cx| {
                                     view.settings_section = section;
+                                    if section == SettingsSection::CodeAndDiff {
+                                        view.ensure_monospace_fonts_cached(window);
+                                    }
                                     if section == SettingsSection::General
                                         && view.git_probe_cache.is_none()
                                         && !view.git_probing
@@ -3804,6 +4111,7 @@ impl DesktopView {
 
         let body_content: AnyElement = match active_section {
             SettingsSection::Appearance => self.settings_appearance_pane(cx).into_any_element(),
+            SettingsSection::CodeAndDiff => self.settings_code_diff_pane(cx).into_any_element(),
             SettingsSection::General => self.settings_general_pane(cx).into_any_element(),
             SettingsSection::Updates => self.settings_updates_pane(cx).into_any_element(),
             SettingsSection::Workspace => self.settings_workspace_pane(cx).into_any_element(),
@@ -4011,15 +4319,6 @@ impl DesktopView {
                 tr("界面字重", "Interface weight"),
                 self.font_weight_control(FontTarget::Interface, cx),
             ))
-            .child(row(
-                tr("代码字体", "Code font"),
-                self.font_setting_control(FontTarget::Code, cx),
-            ))
-            .child(row(tr("代码字号", "Code size"), self.code_size_control(cx)))
-            .child(row(
-                tr("代码字重", "Code weight"),
-                self.font_weight_control(FontTarget::Code, cx),
-            ))
     }
 
     /// Weight choices for the interface or code font.
@@ -4048,45 +4347,9 @@ impl DesktopView {
                     .font_weight(FontWeight(weight as f32))
                     .on_click(cx.listener(move |v, _, _, cx| match target {
                         FontTarget::Interface => v.set_ui_font_weight(weight, cx),
-                        FontTarget::Code => v.set_code_font_metrics(v.code_font_scale, weight, cx),
+                        FontTarget::Code => v.set_code_font_weight(weight, cx),
                     }))
             }))
-            .into_any_element()
-    }
-
-    /// −/percent/+ stepper for code text size; the percent button resets to 100%.
-    fn code_size_control(&self, cx: &mut Context<Self>) -> AnyElement {
-        let scale = self.code_font_scale;
-        div()
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .child(
-                command_button("settings-code-size-down", "−", false, scale > 70)
-                    .aria_label(tr("减小代码字号", "Smaller code text"))
-                    .when(scale > 70, |b| {
-                        b.on_click(cx.listener(move |v, _, _, cx| {
-                            v.set_code_font_metrics(scale.saturating_sub(5), v.code_font_weight, cx)
-                        }))
-                    }),
-            )
-            .child(
-                text_button("settings-code-size-reset", format!("{scale}%"), false)
-                    .aria_label(tr("重置为 100%", "Reset to 100%"))
-                    .tooltip(tooltip(tr("重置为 100%", "Reset to 100%").to_owned()))
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.set_code_font_metrics(100, v.code_font_weight, cx)
-                    })),
-            )
-            .child(
-                command_button("settings-code-size-up", "+", false, scale < 200)
-                    .aria_label(tr("增大代码字号", "Larger code text"))
-                    .when(scale < 200, |b| {
-                        b.on_click(cx.listener(move |v, _, _, cx| {
-                            v.set_code_font_metrics(scale + 5, v.code_font_weight, cx)
-                        }))
-                    }),
-            )
             .into_any_element()
     }
 
@@ -4100,10 +4363,10 @@ impl DesktopView {
             ),
             FontTarget::Code => (
                 "settings-code-font",
-                self.code_font.clone(),
+                self.code_font_family.clone(),
                 format!(
                     "{} ({})",
-                    super::history::default_mono_font(),
+                    code_style::default_mono_font(),
                     tr("默认", "default")
                 ),
             ),
@@ -4117,11 +4380,853 @@ impl DesktopView {
             .tooltip(tooltip(tr("选择字体", "Choose font").to_owned()))
             .on_click(cx.listener(move |v, _, w, cx| v.open_font_picker(target, w, cx)));
         if target == FontTarget::Code {
-            button = button.font_family(super::history::mono_font());
+            button = button.font_family(code_font());
         } else if !current.is_empty() {
             button = button.font_family(SharedString::from(current));
         }
         button.into_any_element()
+    }
+
+    fn settings_code_diff_pane(&self, cx: &mut Context<Self>) -> Div {
+        let t = theme();
+        let active_font = code_font();
+        let font_px = code_style::font_size_px();
+        let row_h = code_style::row_height_px();
+        let gutter_w = code_style::diff_gutter_num_width_px();
+        let tab_spaces = usize::from(self.code_tab_size);
+        let show_ws = self.diff_show_whitespace;
+        let ws_rgba = gpui::rgba(t.code_whitespace_rgba);
+        let trailing_rgba = gpui::rgba(t.code_trailing_ws_rgba);
+        let line_height_label = match self.code_line_height {
+            CodeLineHeight::Compact => tr("紧凑 1.45×", "Compact 1.45×"),
+            CodeLineHeight::Default => tr("标准 1.60×", "Standard 1.60×"),
+            CodeLineHeight::Relaxed => tr("舒展 1.75×", "Relaxed 1.75×"),
+        };
+        let font_summary = if self.code_font_family.trim().is_empty() {
+            tr("系统默认等宽", "System Mono").to_owned()
+        } else {
+            self.code_font_family.clone()
+        };
+        let typo_modified = self.code_font_size != DEFAULT_CODE_FONT_SIZE
+            || self.code_font_weight != DEFAULT_CODE_FONT_WEIGHT
+            || self.code_line_height != CodeLineHeight::Default
+            || !self.code_font_family.trim().is_empty()
+            || self.code_tab_size != DEFAULT_TAB_SIZE;
+
+        let indent_text = if show_ws {
+            format!("→{}", "\u{00A0}".repeat(tab_spaces.saturating_sub(1)))
+        } else {
+            "\u{00A0}".repeat(tab_spaces)
+        };
+        let sp = if show_ws { "·" } else { "\u{00A0}" };
+
+        let preview_row = |line_no: &'static str,
+                           marker: &'static str,
+                           bg: u32,
+                           gutter_bg: u32,
+                           marker_fg: u32,
+                           content: Div| {
+            div()
+                .w_full()
+                .h(px(row_h))
+                .bg(rgb(bg))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .w(px(gutter_w))
+                        .h_full()
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .bg(rgb(gutter_bg))
+                        .border_r_1()
+                        .border_color(rgb(t.border))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .font_family(active_font.clone())
+                        .text_size(px((font_px - 1.5).max(9.0)))
+                        .text_color(rgb(t.subtle))
+                        .child(line_no),
+                )
+                .child(
+                    div()
+                        .w(px(18.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font_family(active_font.clone())
+                        .text_size(px(font_px))
+                        .text_color(rgb(marker_fg))
+                        .child(marker),
+                )
+                .child(
+                    content
+                        .flex_1()
+                        .min_w_0()
+                        .pr(px(10.))
+                        .font_family(active_font.clone())
+                        .font_weight(super::history::code_font_weight())
+                        .text_size(px(font_px))
+                        .whitespace_nowrap(),
+                )
+        };
+
+        let ws_span = |text: String| div().text_color(ws_rgba).whitespace_nowrap().child(text);
+        let code_span = |text: &'static str, fg: u32| div().text_color(rgb(fg)).child(text);
+        let emph_span = |text: &'static str, fg: u32, emph_bg: u32| {
+            div()
+                .rounded(px(2.))
+                .bg(rgb(emph_bg))
+                .text_color(rgb(fg))
+                .child(text)
+        };
+
+        let preview_box = div()
+            .rounded(px(7.))
+            .border_1()
+            .border_color(rgb(t.border))
+            .bg(rgb(t.panel))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(preview_row(
+                "11",
+                " ",
+                t.panel,
+                t.diff_gutter_bg,
+                t.subtle,
+                div()
+                    .flex()
+                    .items_center()
+                    .child(code_span("pub", t.link))
+                    .child(ws_span(sp.to_owned()))
+                    .child(code_span("fn", t.link))
+                    .child(ws_span(sp.to_owned()))
+                    .child(code_span("render_diff(tab:", t.text))
+                    .child(ws_span(sp.to_owned()))
+                    .child(code_span("u8)", t.text))
+                    .child(ws_span(sp.to_owned()))
+                    .child(code_span("{", t.muted)),
+            ))
+            .child(preview_row(
+                "12",
+                "−",
+                t.diff_removed_bg,
+                t.diff_removed_gutter_bg,
+                t.diff_removed_fg,
+                div()
+                    .flex()
+                    .items_center()
+                    .child(ws_span(indent_text.clone()))
+                    .child(code_span("let", t.diff_removed_fg))
+                    .child(ws_span(sp.to_owned()))
+                    .child(code_span("gap", t.diff_removed_fg))
+                    .child(ws_span(sp.to_owned()))
+                    .child(code_span("=", t.diff_removed_fg))
+                    .child(ws_span(sp.to_owned()))
+                    .child(emph_span(
+                        "old_gap",
+                        t.diff_removed_fg,
+                        t.diff_removed_word_bg,
+                    ))
+                    .child(code_span("(tab);", t.diff_removed_fg)),
+            ))
+            .child(preview_row(
+                "12",
+                "+",
+                t.diff_added_bg,
+                t.diff_added_gutter_bg,
+                t.diff_added_fg,
+                div()
+                    .flex()
+                    .items_center()
+                    .child(ws_span(indent_text))
+                    .child(code_span("let", t.diff_added_fg))
+                    .child(ws_span(sp.to_owned()))
+                    .child(code_span("gap", t.diff_added_fg))
+                    .child(ws_span(sp.to_owned()))
+                    .child(code_span("=", t.diff_added_fg))
+                    .child(ws_span(sp.to_owned()))
+                    .child(emph_span(
+                        "line_height",
+                        t.diff_added_fg,
+                        t.diff_added_word_bg,
+                    ))
+                    .child(code_span("(tab);", t.diff_added_fg))
+                    .child(
+                        div()
+                            .when(show_ws, |s| s.bg(trailing_rgba).rounded(px(2.)))
+                            .text_color(ws_rgba)
+                            .whitespace_nowrap()
+                            .child(if show_ws { "··" } else { "\u{00A0}\u{00A0}" }),
+                    ),
+            ))
+            .child(preview_row(
+                "13",
+                " ",
+                t.panel,
+                t.diff_gutter_bg,
+                t.subtle,
+                div().flex().items_center().child(code_span("}", t.muted)),
+            ));
+
+        let size_presets = [12u16, 14, 16, 18];
+        let line_heights = [
+            (CodeLineHeight::Compact, tr("紧凑 1.45×", "Compact 1.45×")),
+            (CodeLineHeight::Default, tr("标准 1.60×", "Standard 1.60×")),
+            (CodeLineHeight::Relaxed, tr("舒展 1.75×", "Relaxed 1.75×")),
+        ];
+        let tab_sizes = [2u8, 4, 8];
+
+        let mut font_choices: Vec<String> = self.monospace_fonts_cache.clone().unwrap_or_default();
+        let selected_font = self.code_font_family.trim();
+        if !selected_font.is_empty()
+            && !font_choices
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(selected_font))
+        {
+            font_choices.insert(0, selected_font.to_owned());
+        }
+
+        let font_shortcut_badge = if cfg!(target_os = "macos") {
+            "⌥⌘= / - / 0"
+        } else {
+            "Ctrl+Alt+= / - / 0"
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(settings_section_label(tr("实时预览", "LIVE PREVIEW")))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        elide(format!(
+                                            "{}px · {line_height_label} · Tab {tab_spaces} · {font_summary}",
+                                            self.code_font_size
+                                        ))
+                                        .text_size(px(11.))
+                                        .text_color(rgb(t.subtle)),
+                                    )
+                                    .child(
+                                        command_button(
+                                            "settings-code-reset",
+                                            tr("重置排版", "Reset"),
+                                            false,
+                                            typo_modified,
+                                        )
+                                        .h(px(21.))
+                                        .text_size(px(11.))
+                                        .when(typo_modified, |btn| {
+                                            btn.on_click(cx.listener(|view, _, _, cx| {
+                                                view.reset_code_typography(cx);
+                                            }))
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .child(preview_box),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(settings_section_label(tr("代码排版", "CODE TYPOGRAPHY")))
+                    .child(
+                        settings_card()
+                            .child(
+                                div()
+                                    .px(px(14.))
+                                    .py(px(11.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(12.))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(2.))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(6.))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(12.5))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(rgb(t.text))
+                                                                    .child(tr("代码字号", "Code Font Size")),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .px(px(5.))
+                                                                    .py(px(1.))
+                                                                    .rounded(px(4.))
+                                                                    .bg(rgb(t.panel))
+                                                                    .border_1()
+                                                                    .border_color(rgb(t.border))
+                                                                    .font_family(mono_font())
+                                                                    .text_size(px(10.))
+                                                                    .text_color(rgb(t.muted))
+                                                                    .child(font_shortcut_badge),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .text_color(rgb(t.subtle))
+                                                            .child(tr(
+                                                                "统一作用于 Diff 对比、内置编辑器、Blame 注释与冲突预览",
+                                                                "Applies across diffs, built-in editor, blame & conflict previews",
+                                                            )),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .gap(px(4.))
+                                                    .child(
+                                                        command_button(
+                                                            "settings-code-font-dec",
+                                                            "−",
+                                                            false,
+                                                            self.code_font_size > MIN_CODE_FONT_SIZE,
+                                                        )
+                                                        .aria_label(tr("减小代码字号", "Decrease code font size"))
+                                                        .when(
+                                                            self.code_font_size > MIN_CODE_FONT_SIZE,
+                                                            |b| {
+                                                                b.on_click(cx.listener(|v, _, _, cx| {
+                                                                    v.step_code_font_size(-1, cx);
+                                                                }))
+                                                            },
+                                                        ),
+                                                    )
+                                                    .child(
+                                                        text_button(
+                                                            "settings-code-font-reset",
+                                                            format!("{}px", self.code_font_size),
+                                                            false,
+                                                        )
+                                                        .tooltip(tooltip(
+                                                            tr(
+                                                                "点击重置为默认 13px",
+                                                                "Reset to default 13px",
+                                                            )
+                                                            .to_owned(),
+                                                        ))
+                                                        .on_click(cx.listener(|v, _, _, cx| {
+                                                            v.set_code_font_size(
+                                                                DEFAULT_CODE_FONT_SIZE,
+                                                                cx,
+                                                            );
+                                                        })),
+                                                    )
+                                                    .child(
+                                                        command_button(
+                                                            "settings-code-font-inc",
+                                                            "+",
+                                                            false,
+                                                            self.code_font_size < MAX_CODE_FONT_SIZE,
+                                                        )
+                                                        .aria_label(tr("增大代码字号", "Increase code font size"))
+                                                        .when(
+                                                            self.code_font_size < MAX_CODE_FONT_SIZE,
+                                                            |b| {
+                                                                b.on_click(cx.listener(|v, _, _, cx| {
+                                                                    v.step_code_font_size(1, cx);
+                                                                }))
+                                                            },
+                                                        ),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(rgb(t.muted))
+                                                    .child(tr("常用字号:", "Presets:")),
+                                            )
+                                            .children(size_presets.into_iter().enumerate().map(
+                                                |(i, sz)| {
+                                                    let active = self.code_font_size == sz;
+                                                    text_button(
+                                                        ("settings-code-font-preset", i),
+                                                        format!("{sz}px"),
+                                                        active,
+                                                    )
+                                                    .h(px(22.))
+                                                    .px(px(8.))
+                                                    .text_size(px(11.))
+                                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                                        v.set_code_font_size(sz, cx);
+                                                    }))
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .border_t_1()
+                                    .border_color(rgb(t.border))
+                                    .px(px(14.))
+                                    .py(px(11.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(t.text))
+                                                    .child(tr("代码字重", "Code Font Weight")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(rgb(t.subtle))
+                                                    .child(tr(
+                                                        "调整代码与 Diff 正文的字重粗细",
+                                                        "Adjusts text weight across diffs and code views",
+                                                    )),
+                                            ),
+                                    )
+                                    .child(self.font_weight_control(FontTarget::Code, cx)),
+                            )
+                            .child(
+                                div()
+                                    .border_t_1()
+                                    .border_color(rgb(t.border))
+                                    .px(px(14.))
+                                    .py(px(11.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(t.text))
+                                                    .child(tr("行距密度", "Line Height")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(rgb(t.subtle))
+                                                    .child(tr(
+                                                        "同步调整 Diff 与编辑器行高",
+                                                        "Controls vertical rhythm across diff and editor rows",
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .gap(px(3.))
+                                            .rounded(px(6.))
+                                            .bg(rgb(t.sidebar_bg))
+                                            .p(px(3.))
+                                            .children(line_heights.into_iter().enumerate().map(
+                                                |(i, (lh, label))| {
+                                                    text_button(
+                                                        ("settings-code-lh", i),
+                                                        label,
+                                                        self.code_line_height == lh,
+                                                    )
+                                                    .h(px(23.))
+                                                    .text_size(px(11.))
+                                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                                        v.set_code_line_height(lh, cx);
+                                                    }))
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .border_t_1()
+                                    .border_color(rgb(t.border))
+                                    .px(px(14.))
+                                    .py(px(11.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(t.text))
+                                                    .child(tr("Tab 缩进宽度", "Tab Width")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(rgb(t.subtle))
+                                                    .child(tr(
+                                                        "Diff 制表符视觉展开与编辑器默认缩进宽度",
+                                                        "Visual tab stop width in diffs and default editor indent",
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .gap(px(3.))
+                                            .rounded(px(6.))
+                                            .bg(rgb(t.sidebar_bg))
+                                            .p(px(3.))
+                                            .children(tab_sizes.into_iter().enumerate().map(
+                                                |(i, sz)| {
+                                                    let label = if is_zh() {
+                                                        format!("{sz} 空格")
+                                                    } else {
+                                                        format!("{sz} spaces")
+                                                    };
+                                                    text_button(
+                                                        ("settings-code-tab", i),
+                                                        label,
+                                                        self.code_tab_size == sz,
+                                                    )
+                                                    .h(px(23.))
+                                                    .text_size(px(11.))
+                                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                                        v.set_code_tab_size(sz, cx);
+                                                    }))
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .border_t_1()
+                                    .border_color(rgb(t.border))
+                                    .px(px(14.))
+                                    .py(px(11.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(2.))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(t.text))
+                                                            .child(tr("代码等宽字体", "Code Font Family")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .text_color(rgb(t.subtle))
+                                                            .child(tr(
+                                                                "自动筛选本机已安装的编程与等宽字体，可实时预览字形",
+                                                                "Installed monospace fonts detected on this system",
+                                                            )),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .gap(px(6.))
+                                                    .child(pill(
+                                                        font_summary,
+                                                        t.panel,
+                                                        t.border,
+                                                        t.muted,
+                                                    ))
+                                                    .child(
+                                                        text_button(
+                                                            "settings-code-font-browse",
+                                                            tr("全部字体…", "All Fonts…"),
+                                                            false,
+                                                        )
+                                                        .h(px(22.))
+                                                        .px(px(8.))
+                                                        .text_size(px(11.))
+                                                        .on_click(cx.listener(|v, _, w, cx| {
+                                                            v.open_font_picker(
+                                                                FontTarget::Code,
+                                                                w,
+                                                                cx,
+                                                            );
+                                                        })),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("settings-code-font-list")
+                                            .max_h(px(148.))
+                                            .overflow_y_scroll()
+                                            .p(px(6.))
+                                            .rounded(px(6.))
+                                            .bg(rgb(t.panel))
+                                            .border_1()
+                                            .border_color(rgb(t.border))
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(px(5.))
+                                            .child(
+                                                text_button(
+                                                    "settings-code-font-system",
+                                                    tr("跟随系统默认", "System Default"),
+                                                    self.code_font_family.trim().is_empty(),
+                                                )
+                                                .h(px(24.))
+                                                .px(px(8.))
+                                                .text_size(px(11.5))
+                                                .on_click(cx.listener(|v, _, _, cx| {
+                                                    v.set_code_font_family(String::new(), cx);
+                                                })),
+                                            )
+                                            .children(font_choices.into_iter().enumerate().map(
+                                                |(i, family)| {
+                                                    let active = self
+                                                        .code_font_family
+                                                        .trim()
+                                                        .eq_ignore_ascii_case(&family);
+                                                    let next_family = family.clone();
+                                                    text_button(
+                                                        ("settings-code-font-opt", i),
+                                                        family.clone(),
+                                                        active,
+                                                    )
+                                                    .h(px(24.))
+                                                    .px(px(8.))
+                                                    .font_family(SharedString::from(family))
+                                                    .text_size(px(11.5))
+                                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                                        v.set_code_font_family(
+                                                            next_family.clone(),
+                                                            cx,
+                                                        );
+                                                    }))
+                                                },
+                                            )),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(settings_section_label(tr("差异对比视图", "DIFF VIEWER")))
+                    .child(
+                        settings_card()
+                            .child(settings_toggle_row(
+                                "settings-toggle-split-diff",
+                                tr(
+                                    "默认左右并排对比（Side-by-Side）",
+                                    "Side-by-Side Diff by Default",
+                                ),
+                                tr(
+                                    "并排对比变更并启用词级行内差异高亮；关闭则使用统一视图",
+                                    "Compare old and new side by side with inline word highlights",
+                                ),
+                                None,
+                                self.diff_side_by_side,
+                                false,
+                                cx.listener(|view, _, _, cx| {
+                                    view.set_diff_side_by_side(!view.diff_side_by_side, cx);
+                                }),
+                            ))
+                            .child(settings_toggle_row(
+                                "settings-toggle-ignore-ws",
+                                tr(
+                                    "忽略空白字符变更",
+                                    "Ignore Whitespace Changes",
+                                ),
+                                tr(
+                                    "过滤纯缩进、空格或换行空白差异；工作区启用时仅允许整文件暂存/取消暂存",
+                                    "Hide whitespace-only diffs; working tree stages whole files while active",
+                                ),
+                                None,
+                                self.diff_ignore_whitespace,
+                                true,
+                                cx.listener(|view, _, _, cx| {
+                                    view.set_diff_ignore_whitespace(
+                                        !view.diff_ignore_whitespace,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(settings_toggle_row(
+                                "settings-toggle-show-ws",
+                                tr("显示空白字符", "Show Whitespace Characters"),
+                                tr(
+                                    "在 Diff 与代码编辑器中以淡色圆点和箭头标记空格、Tab 及行尾空白，不影响复制与保存",
+                                    "Render subtle markers for spaces, tabs & trailing spaces without affecting copy/save",
+                                ),
+                                None,
+                                self.diff_show_whitespace,
+                                true,
+                                cx.listener(|view, _, _, cx| {
+                                    view.set_diff_show_whitespace(!view.diff_show_whitespace, cx);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(settings_section_label(tr(
+                        "内置编辑器默认偏好",
+                        "CODE EDITOR DEFAULTS",
+                    )))
+                    .child(
+                        settings_card()
+                            .child(settings_toggle_row(
+                                "settings-ed-soft-wrap",
+                                tr("默认自动折行（Soft Wrap）", "Soft Wrap by Default"),
+                                tr(
+                                    "长代码行自动按视口宽度折行，也可在编辑器状态栏单独切换",
+                                    "Wrap long lines to the editor viewport width by default",
+                                ),
+                                None,
+                                self.editor_soft_wrap,
+                                false,
+                                cx.listener(|view, _, _, cx| {
+                                    view.set_editor_default_soft_wrap(!view.editor_soft_wrap, cx);
+                                }),
+                            ))
+                            .child(settings_toggle_row(
+                                "settings-ed-line-numbers",
+                                tr("默认显示行号", "Show Line Numbers by Default"),
+                                tr(
+                                    "在内置代码编辑器左侧边栏显示代码行号",
+                                    "Show line numbers in the code editor gutter by default",
+                                ),
+                                None,
+                                self.editor_show_line_numbers,
+                                true,
+                                cx.listener(|view, _, _, cx| {
+                                    view.set_editor_default_line_numbers(
+                                        !view.editor_show_line_numbers,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(settings_toggle_row(
+                                "settings-ed-git-markers",
+                                tr("默认显示 Git 行变更标记", "Show Git Gutter Markers"),
+                                tr(
+                                    "在编辑区行号旁标示相对 HEAD 的新增、修改与删除标记",
+                                    "Show added, modified & deleted line indicators against HEAD",
+                                ),
+                                None,
+                                self.editor_show_git_markers,
+                                true,
+                                cx.listener(|view, _, _, cx| {
+                                    view.set_editor_default_git_markers(
+                                        !view.editor_show_git_markers,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(settings_toggle_row(
+                                "settings-ed-inline-blame",
+                                tr(
+                                    "默认开启行内 Git Blame",
+                                    "Inline Git Blame by Default",
+                                ),
+                                tr(
+                                    "在光标所在行行尾显示最近提交作者、时间与摘要",
+                                    "Show inline commit author, relative time & summary on the active line",
+                                ),
+                                None,
+                                self.editor_show_inline_blame,
+                                true,
+                                cx.listener(|view, _, _, cx| {
+                                    view.set_editor_default_inline_blame(
+                                        !view.editor_show_inline_blame,
+                                        cx,
+                                    );
+                                }),
+                            )),
+                    ),
+            )
     }
 
     fn settings_general_pane(&self, cx: &mut Context<Self>) -> Div {
@@ -4398,6 +5503,7 @@ impl DesktopView {
                             })),
                     ),
             )
+            .child(self.settings_default_clone_dir_section(cx))
             .child(self.settings_git_paths_section(cx))
             .when(cfg!(target_os = "macos"), |pane| {
                 pane.child(self.settings_cli_section(cx))
@@ -4499,6 +5605,167 @@ impl DesktopView {
             .gap(px(8.))
             .child(settings_section_label(tr("命令行工具", "COMMAND LINE")))
             .child(card)
+    }
+
+    fn browse_default_clone_dir(&mut self, cx: &mut Context<Self>) {
+        if self.path_prompt_open {
+            return;
+        }
+        self.path_prompt_open = true;
+        self.suppress_activation_reload(Duration::from_secs(2));
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(
+                tr(
+                    "选择默认本地仓库目录",
+                    "Select Default Local Repository Directory",
+                )
+                .into(),
+            ),
+        });
+        cx.spawn(async move |view, cx| {
+            let result = prompt.await;
+            let _ = view.update(cx, |view, cx| {
+                view.path_prompt_open = false;
+                view.suppress_activation_reload(Duration::from_millis(1500));
+                if let Ok(Ok(Some(paths))) = result
+                    && let Some(picked) = paths.into_iter().next()
+                {
+                    view.default_clone_dir = picked.to_string_lossy().into_owned();
+                    view.save_preferences();
+                    view.notice = Some(if is_zh() {
+                        format!("已设置默认本地仓库目录：{}", view.default_clone_dir)
+                    } else {
+                        format!(
+                            "Default local repository directory set to {}",
+                            view.default_clone_dir
+                        )
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn clear_default_clone_dir(&mut self, cx: &mut Context<Self>) {
+        if !self.default_clone_dir.is_empty() {
+            self.default_clone_dir.clear();
+            self.save_preferences();
+            self.notice = Some(
+                tr(
+                    "已清除默认本地仓库目录",
+                    "Default local repository directory cleared",
+                )
+                .to_owned(),
+            );
+            cx.notify();
+        }
+    }
+
+    fn settings_default_clone_dir_section(&self, cx: &mut Context<Self>) -> Div {
+        let trimmed = self.default_clone_dir.trim();
+        let has_default = !trimmed.is_empty();
+        let path_label = if has_default {
+            trimmed.to_owned()
+        } else {
+            tr(
+                "未设置（克隆远程仓库时手动填写或浏览选择目录）",
+                "Not set (enter or browse destination manually when cloning)",
+            )
+            .to_owned()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(settings_section_label(tr(
+                "默认本地仓库目录",
+                "DEFAULT REPOSITORY DIRECTORY",
+            )))
+            .child(
+                settings_card().child(
+                    div()
+                        .px(px(14.))
+                        .py(px(11.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme().text))
+                                        .child(tr(
+                                            "默认本地仓库目录",
+                                            "Default Local Repository Directory",
+                                        )),
+                                )
+                                .child(
+                                    elide(path_label)
+                                        .when(has_default, |el| el.font_family(mono_font()))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(if has_default {
+                                            theme().text
+                                        } else {
+                                            theme().subtle
+                                        })),
+                                )
+                                .when(has_default, |col| {
+                                    col.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .line_height(px(15.))
+                                            .text_color(rgb(theme().subtle))
+                                            .child(tr(
+                                                "克隆远程仓库时自动补全为「默认目录 / 仓库名」",
+                                                "Automatically fills Destination as <default dir>/<repo name> when cloning",
+                                            )),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .when(has_default, |row| {
+                                    row.child(
+                                        text_button(
+                                            "settings-clear-default-clone-dir",
+                                            tr("清除", "Clear"),
+                                            false,
+                                        )
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.clear_default_clone_dir(cx);
+                                        })),
+                                    )
+                                })
+                                .child(
+                                    text_button(
+                                        "settings-browse-default-clone-dir",
+                                        tr("选择目录…", "Choose Folder…"),
+                                        false,
+                                    )
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.browse_default_clone_dir(cx);
+                                    })),
+                                ),
+                        ),
+                ),
+            )
     }
 
     fn settings_git_paths_section(&self, cx: &mut Context<Self>) -> Div {
@@ -4742,10 +6009,17 @@ impl DesktopView {
                         .min_w_0()
                         .text_size(px(11.))
                         .text_color(rgb(theme().subtle))
-                        .child(tr(
-                            "也可在左侧仓库列表右键任意项目单独指定 Git 版本（子仓库自动继承父仓配置）",
-                            "Or right-click any repository in the sidebar to assign a project-specific Git (sub-repos inherit parent overrides)",
-                        )),
+                        .child(if cfg!(windows) {
+                            tr(
+                                "也可在左侧仓库列表右键任意项目单独指定 Git 版本（子仓库自动继承父仓配置）；WSL2 仓库（\\\\wsl.localhost\\...）会自动调用对应发行版内置 Git",
+                                "Or right-click any repository in the sidebar to assign a project-specific Git (sub-repos inherit parent overrides); WSL2 repositories (\\\\wsl.localhost\\...) automatically use the distro's native git",
+                            )
+                        } else {
+                            tr(
+                                "也可在左侧仓库列表右键任意项目单独指定 Git 版本（子仓库自动继承父仓配置）",
+                                "Or right-click any repository in the sidebar to assign a project-specific Git (sub-repos inherit parent overrides)",
+                            )
+                        }),
                 )
                 .when_some(active_repo, |row, (id, name, root)| {
                     let has_override = self.lookup_repo_git_override(&root).is_some();
@@ -4793,8 +6067,8 @@ impl DesktopView {
                                 "settings-toggle-auto-updates",
                                 tr("自动检查新版本", "Automatically Check for Updates"),
                                 tr(
-                                    "启动后在后台静默检查可用更新，发现新版本时在顶栏轻提示",
-                                    "Silently check for available updates in the background on launch",
+                                    "启动后及运行期间每小时在后台静默检查更新，有新版本时在右下角显示下载提示图标",
+                                    "Silently check for updates on launch and every hour; show a compact download icon in the bottom-right status bar when available",
                                 ),
                                 None,
                                 self.auto_check_updates,
@@ -4802,6 +6076,7 @@ impl DesktopView {
                                 cx.listener(|view, _, _, cx| {
                                     view.auto_check_updates = !view.auto_check_updates;
                                     view.save_preferences();
+                                    view.restart_auto_update_loop(view.auto_check_updates, cx);
                                     cx.notify();
                                 }),
                             )
@@ -5020,31 +6295,6 @@ impl DesktopView {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(settings_section_label(tr("差异对比视图", "DIFF VIEWER")))
-                    .child(settings_card().child(settings_toggle_row(
-                        "settings-toggle-split-diff",
-                        tr(
-                            "默认左右并排对比（Side-by-Side）",
-                            "Side-by-Side Diff by Default",
-                        ),
-                        tr(
-                            "并排对比变更并启用词级行内差异高亮；关闭则使用统一视图",
-                            "Compare old and new side by side with inline word highlights",
-                        ),
-                        None,
-                        self.diff_side_by_side,
-                        false,
-                        cx.listener(|view, _, _, cx| {
-                            view.set_diff_side_by_side(!view.diff_side_by_side, cx);
-                        }),
-                    )
-                    .rounded(px(7.)))),
-            )
     }
 
     fn settings_shortcuts_pane(&self) -> Div {
@@ -5057,6 +6307,11 @@ impl DesktopView {
             "⇧"
         } else {
             "Shift"
+        };
+        let opt = if cfg!(target_os = "macos") {
+            "⌥"
+        } else {
+            "Alt"
         };
 
         let nav_shortcuts: Vec<(Vec<&'static str>, &'static str)> = vec![
@@ -5084,6 +6339,13 @@ impl DesktopView {
                 tr(
                     "放大 / 缩小界面比例（0 重置）",
                     "Zoom Interface In / Out (0 Reset)",
+                ),
+            ),
+            (
+                vec![opt, m, "=", "/", "-"],
+                tr(
+                    "增大 / 减小代码字号（0 重置）",
+                    "Increase / Decrease Code Font Size (0 Reset)",
                 ),
             ),
             (

@@ -1,5 +1,6 @@
 //! Compare the selected reflog entry under the same lock Git uses for writes.
 
+use crate::wsl::GitCommandExt as _;
 use std::{
     fs::{self, OpenOptions, Permissions},
     io::{self, BufRead, BufReader, Read, Seek, Write},
@@ -91,7 +92,7 @@ fn remove_last(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(stderr.try_clone().map_err(io_error)?)
-        .spawn()
+        .git_spawn()
         .map_err(io_error)?;
     let mut input = child.stdin.take().expect("Git stdin is piped");
     let mut output = BufReader::new(child.stdout.take().expect("Git stdout is piped"));

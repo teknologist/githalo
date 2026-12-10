@@ -43,6 +43,7 @@ pub struct StashState {
     pub selected_file: Option<StashFile>,
     pub diff: Option<Arc<str>>,
     pub diff_full_context: bool,
+    pub diff_ignore_whitespace: bool,
     pub loading: bool,
     pub files_loading: bool,
     pub diff_loading: bool,
@@ -156,7 +157,7 @@ impl Workspace {
         });
     }
 
-    fn open_stash_file(&mut self, entry: StashEntry, file: StashFile) {
+    pub(super) fn open_stash_file(&mut self, entry: StashEntry, file: StashFile) {
         let Some(target) = self.current_target() else {
             return;
         };
@@ -174,12 +175,15 @@ impl Workspace {
             self.stashes.diff = None;
         }
         self.stashes.error = None;
-        let full_context = self.stashes.diff_full_context;
+        let options = crate::history::DiffQueryOptions {
+            full_context: self.stashes.diff_full_context,
+            ignore_whitespace: self.stashes.diff_ignore_whitespace,
+        };
         let request = self.stashes.diff_request;
         self.runtime.detail.run(move || {
             Event::Stash(Box::new(StashEvent::Diff(
                 request,
-                stash::diff_with_context(&target, &entry, &file, full_context),
+                stash::diff_with_options(&target, &entry, &file, options),
             )))
         });
     }

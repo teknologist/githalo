@@ -1,4 +1,4 @@
-//! 应用内更新交互逻辑、更多操作菜单提示与更新弹窗 UI。
+//! 应用内更新交互逻辑、右下角通知卡片、状态栏进度胶囊与更新弹窗 UI。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6,11 +6,14 @@ use std::time::Duration;
 
 use githalo::i18n::{is_zh, tr};
 use githalo::updater::{
-    CheckUpdateOutcome, DownloadProgress, DownloadStage, InstallAction, PreparedUpdate,
-    RELEASES_PAGE_URL, ReleaseInfo, apply_prepared_update_and_relaunch, check_latest_release,
-    download_and_prepare_update, format_bytes, now_epoch_secs, should_auto_check,
+    AUTO_CHECK_INTERVAL_SECS, CheckUpdateOutcome, DownloadProgress, DownloadStage, InstallAction,
+    PreparedUpdate, RELEASES_PAGE_URL, ReleaseInfo, apply_prepared_update_and_relaunch,
+    check_latest_release, download_and_prepare_update, format_bytes, now_epoch_secs,
+    should_auto_check,
 };
-use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, MouseButton, Role, Window, div, prelude::*, px, rgb,
+};
 
 use super::DesktopView;
 use super::components::*;
@@ -20,7 +23,9 @@ use super::overlay::Dialog;
 pub(super) enum AppUpdateState {
     #[default]
     Idle,
-    Checking,
+    Checking {
+        manual: bool,
+    },
     UpToDate {
         version: String,
     },
@@ -45,31 +50,75 @@ pub(super) enum AppUpdateState {
 }
 
 impl DesktopView {
-    /// 启动后延迟几秒在后台静默检查一次更新（不阻塞首屏，不重复骚扰）。
-    pub(super) fn schedule_auto_update_check(&self, cx: &mut Context<Self>) {
+    /// 启动或重启后台自动更新巡检循环：
+    /// 每次启动（或重新开启开关）延迟 4 秒后静默检测一次，随后运行期间每 1 小时按冷却期轮询。
+    pub(super) fn restart_auto_update_loop(
+        &mut self,
+        check_on_start: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.auto_update_generation = self.auto_update_generation.wrapping_add(1);
+        let generation = self.auto_update_generation;
         if !self.auto_check_updates {
-            return;
-        }
-        let now = now_epoch_secs();
-        if !should_auto_check(self.last_update_check_epoch, now) {
             return;
         }
         cx.spawn(async move |view, cx| {
             cx.background_executor().timer(Duration::from_secs(4)).await;
-            let _ = view.update(cx, |view, cx| {
-                if view.auto_check_updates && matches!(view.app_update, AppUpdateState::Idle) {
-                    view.start_update_check(false, cx);
+            if check_on_start {
+                let mut keep_going = false;
+                let updated = view.update(cx, |view, cx| {
+                    if view.auto_update_generation != generation || !view.auto_check_updates {
+                        return;
+                    }
+                    keep_going = true;
+                    if can_auto_check_in_state(&view.app_update) {
+                        view.start_update_check(false, cx);
+                    }
+                });
+                if updated.is_err() || !keep_going {
+                    return;
                 }
-            });
+            }
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(AUTO_CHECK_INTERVAL_SECS))
+                    .await;
+                let mut keep_going = false;
+                let updated = view.update(cx, |view, cx| {
+                    if view.auto_update_generation != generation || !view.auto_check_updates {
+                        return;
+                    }
+                    keep_going = true;
+                    view.maybe_auto_check_updates(cx);
+                });
+                if updated.is_err() || !keep_going {
+                    break;
+                }
+            }
         })
         .detach();
     }
 
-    /// 打开更新弹窗并触发检查（供菜单栏「检查更新…」、命令面板、设置页调用）。
+    /// 窗口切回前台或定时巡检唤醒时按 1 小时冷却期检查更新。
+    pub(super) fn maybe_auto_check_updates(&mut self, cx: &mut Context<Self>) {
+        if !self.auto_check_updates || !can_auto_check_in_state(&self.app_update) {
+            return;
+        }
+        if should_auto_check(self.last_update_check_epoch, now_epoch_secs()) {
+            self.start_update_check(false, cx);
+        }
+    }
+
+    /// 打开更新弹窗并触发检查（供菜单栏「检查更新…」、命令面板、设置页、状态栏图标调用）。
     pub(super) fn open_update_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let AppUpdateState::Checking { manual } = &mut self.app_update {
+            *manual = true;
+        }
         let should_check = matches!(
             self.app_update,
-            AppUpdateState::Idle | AppUpdateState::UpToDate { .. } | AppUpdateState::Error { .. }
+            AppUpdateState::Idle
+                | AppUpdateState::UpToDate { .. }
+                | AppUpdateState::Error { release: None, .. }
         );
         self.open_confirmation(Dialog::AppUpdate, window, cx);
         if should_check {
@@ -81,11 +130,11 @@ impl DesktopView {
     pub(super) fn start_update_check(&mut self, manual: bool, cx: &mut Context<Self>) {
         if matches!(
             self.app_update,
-            AppUpdateState::Checking | AppUpdateState::Downloading { .. }
+            AppUpdateState::Checking { .. } | AppUpdateState::Downloading { .. }
         ) {
             return;
         }
-        self.app_update = AppUpdateState::Checking;
+        self.app_update = AppUpdateState::Checking { manual };
         cx.notify();
 
         let current = env!("CARGO_PKG_VERSION").to_owned();
@@ -103,15 +152,18 @@ impl DesktopView {
                 return;
             };
             let _ = view.update(cx, |view, cx| {
-                // 若期间已转入下载或就绪状态则丢弃旧检查结果。
-                if !matches!(view.app_update, AppUpdateState::Checking) {
+                // 若期间已转入下载或就绪状态则丢弃旧检查结果；同时读取最新的 manual 标记。
+                let AppUpdateState::Checking {
+                    manual: effective_manual,
+                } = view.app_update
+                else {
                     return;
-                }
+                };
                 match result {
                     Ok(CheckUpdateOutcome::Available(release)) => {
                         view.last_update_check_epoch = now_epoch_secs();
                         // 如果用户曾手动跳过此版本且本次为后台自动检测，静默保持 Idle 不打扰。
-                        if !manual && view.skipped_update_version == release.version {
+                        if !effective_manual && view.skipped_update_version == release.version {
                             view.app_update = AppUpdateState::Idle;
                         } else {
                             view.app_update = AppUpdateState::Available { release };
@@ -120,7 +172,7 @@ impl DesktopView {
                     }
                     Ok(CheckUpdateOutcome::UpToDate { latest, .. }) => {
                         view.last_update_check_epoch = now_epoch_secs();
-                        view.app_update = if manual {
+                        view.app_update = if effective_manual {
                             AppUpdateState::UpToDate { version: latest }
                         } else {
                             AppUpdateState::Idle
@@ -128,7 +180,7 @@ impl DesktopView {
                         view.save_preferences();
                     }
                     Err(message) => {
-                        view.app_update = if manual {
+                        view.app_update = if effective_manual {
                             AppUpdateState::Error {
                                 message,
                                 release: None,
@@ -207,13 +259,7 @@ impl DesktopView {
                         DownloadMsg::Done(result) => {
                             match *result {
                                 Ok(prepared) => {
-                                    let ver = prepared.release.version.clone();
                                     view.app_update = AppUpdateState::ReadyToRestart { prepared };
-                                    view.notice = Some(if is_zh() {
-                                        format!("新版本 v{ver} 已下载并校验，可从更多操作中打开更新。")
-                                    } else {
-                                        format!("GitHalo v{ver} is verified and available in More Actions.")
-                                    });
                                 }
                                 Err(err) => {
                                     if cancel.load(Ordering::Relaxed) {
@@ -387,7 +433,7 @@ impl DesktopView {
             );
 
         let body: Div = match &self.app_update {
-            AppUpdateState::Idle | AppUpdateState::Checking => div()
+            AppUpdateState::Idle | AppUpdateState::Checking { .. } => div()
                 .flex()
                 .flex_col()
                 .gap(px(14.))
@@ -711,8 +757,8 @@ impl DesktopView {
                                     .text_size(px(11.))
                                     .text_color(rgb(theme().subtle))
                                     .child(tr(
-                                        "可以关闭弹窗继续工作，下载完成后顶栏会显示更新提示。",
-                                        "You may close this dialog while downloading continues in the background.",
+                                        "可以关闭弹窗继续工作，右下角状态栏会持续显示下载进度与更新提示。",
+                                        "You may close this dialog; progress stays visible in the bottom-right status bar.",
                                     )),
                             ),
                     )
@@ -898,5 +944,416 @@ impl DesktopView {
             .gap(px(14.))
             .child(header)
             .child(body)
+    }
+
+    /// 渲染主窗口右下角无打扰更新提示图标与进度徽章：
+    /// 有新版本或就绪时仅显示下载托盘图标 + 提示小圆点，点击打开更新弹窗。
+    pub(super) fn render_status_bar_update_pill(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let info = status_bar_pill_summary(&self.app_update)?;
+        let t = theme();
+        let (bg, border, fg, icon_color, dot_color, hover_bg, hover_border) = match info.tone {
+            UpdateTone::Checking => (
+                t.card, t.border, t.muted, t.muted, t.brand, t.hover, t.brand,
+            ),
+            UpdateTone::Available => (
+                t.card,
+                t.border,
+                t.muted,
+                t.muted,
+                t.warning,
+                t.hover,
+                t.border_strong,
+            ),
+            UpdateTone::Downloading => (
+                t.brand_bg,
+                t.brand_border,
+                t.brand_text,
+                t.brand_text,
+                t.brand,
+                t.brand_bg,
+                t.brand,
+            ),
+            UpdateTone::Ready => (
+                t.success_bg,
+                t.success_border,
+                t.success,
+                t.success,
+                t.success,
+                t.success_bg,
+                t.success,
+            ),
+            UpdateTone::Error => (
+                t.danger_bg,
+                t.danger_border,
+                t.error,
+                t.error,
+                t.error,
+                t.danger_bg,
+                t.error,
+            ),
+        };
+        let tip = info.tooltip.clone();
+        let h_pad = if info.label.is_some() { px(7.) } else { px(6.) };
+
+        let icon_badge = div()
+            .relative()
+            .size(px(15.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon_sized(Icon::DownloadTray, icon_color, 13.5))
+            .when(info.show_dot, |badge| {
+                badge.child(
+                    div()
+                        .absolute()
+                        .top(px(-1.))
+                        .right(px(-2.))
+                        .size(px(6.5))
+                        .rounded_full()
+                        .bg(rgb(dot_color))
+                        .border_1()
+                        .border_color(rgb(bg)),
+                )
+            });
+
+        Some(
+            div()
+                .id("status-bar-update-pill")
+                .role(Role::Button)
+                .tab_index(0)
+                .aria_label(tip.clone())
+                .cursor_pointer()
+                .flex_shrink_0()
+                .h(px(20.))
+                .px(h_pad)
+                .rounded(px(999.))
+                .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(border))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(fg))
+                .hover(move |s| s.bg(rgb(hover_bg)).border_color(rgb(hover_border)))
+                .tooltip(tooltip(tip))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|view, _, window, cx| {
+                    view.open_update_dialog(window, cx);
+                }))
+                .child(icon_badge)
+                .when_some(info.label, |pill_div, label| {
+                    pill_div.child(div().whitespace_nowrap().child(label))
+                })
+                .when_some(info.progress, |pill_div, ratio| {
+                    pill_div.child(
+                        div()
+                            .w(px(34.))
+                            .h(px(4.))
+                            .rounded(px(999.))
+                            .bg(rgb(t.border_strong))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(ratio.clamp(0.0, 1.0)))
+                                    .rounded(px(999.))
+                                    .bg(rgb(dot_color)),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UpdateTone {
+    Checking,
+    Available,
+    Downloading,
+    Ready,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct StatusBarUpdatePill {
+    label: Option<String>,
+    tooltip: String,
+    tone: UpdateTone,
+    show_dot: bool,
+    progress: Option<f32>,
+}
+
+fn can_auto_check_in_state(state: &AppUpdateState) -> bool {
+    matches!(
+        state,
+        AppUpdateState::Idle
+            | AppUpdateState::UpToDate { .. }
+            | AppUpdateState::Error { release: None, .. }
+    )
+}
+
+fn download_stage_progress_ratio(stage: DownloadStage, percent: Option<u8>) -> f32 {
+    match stage {
+        DownloadStage::Downloading => (percent.unwrap_or(0) as f32 / 100.0).clamp(0.0, 1.0),
+        DownloadStage::VerifyingChecksum => 0.94,
+        DownloadStage::ExtractingApp => 0.97,
+        DownloadStage::VerifyingSignature => 0.99,
+    }
+}
+
+fn status_bar_pill_summary(state: &AppUpdateState) -> Option<StatusBarUpdatePill> {
+    match state {
+        AppUpdateState::Idle
+        | AppUpdateState::UpToDate { .. }
+        | AppUpdateState::Checking { manual: false }
+        | AppUpdateState::Error { release: None, .. } => None,
+        AppUpdateState::Checking { manual: true } => Some(StatusBarUpdatePill {
+            label: Some(tr("检查更新…", "Checking…").to_owned()),
+            tooltip: tr(
+                "正在检查新版本，点击查看详情",
+                "Checking for updates — click for details",
+            )
+            .to_owned(),
+            tone: UpdateTone::Checking,
+            show_dot: false,
+            progress: None,
+        }),
+        AppUpdateState::Available { release } => Some(StatusBarUpdatePill {
+            label: None,
+            tooltip: if is_zh() {
+                format!("发现新版本 v{} · 点击查看更新", release.version)
+            } else {
+                format!(
+                    "GitHalo v{} is available — click to view update",
+                    release.version
+                )
+            },
+            tone: UpdateTone::Available,
+            show_dot: true,
+            progress: None,
+        }),
+        AppUpdateState::Downloading {
+            release,
+            percent,
+            stage,
+            ..
+        } => {
+            let ratio = download_stage_progress_ratio(*stage, *percent);
+            let label = match stage {
+                DownloadStage::Downloading => {
+                    percent.map_or_else(|| tr("下载中", "Updating").to_owned(), |p| format!("{p}%"))
+                }
+                DownloadStage::VerifyingChecksum => tr("校验中", "Verifying").to_owned(),
+                DownloadStage::ExtractingApp => tr("解压中", "Extracting").to_owned(),
+                DownloadStage::VerifyingSignature => tr("验签中", "Signing").to_owned(),
+            };
+            let tooltip_text = if is_zh() {
+                format!("正在更新至 v{}（{label}）· 点击查看详情", release.version)
+            } else {
+                format!(
+                    "Updating to v{} ({label}) — click for details",
+                    release.version
+                )
+            };
+            Some(StatusBarUpdatePill {
+                label: Some(label),
+                tooltip: tooltip_text,
+                tone: UpdateTone::Downloading,
+                show_dot: false,
+                progress: Some(ratio),
+            })
+        }
+        AppUpdateState::ReadyToRestart { prepared } => {
+            let ver = &prepared.release.version;
+            let tooltip_text = if prepared.can_in_place_restart() {
+                if is_zh() {
+                    format!("新版本 v{ver} 已就绪 · 点击重启并更新")
+                } else {
+                    format!("GitHalo v{ver} ready — click to restart and update")
+                }
+            } else if is_zh() {
+                format!("新版本 v{ver} 已就绪 · 点击打开更新包")
+            } else {
+                format!("GitHalo v{ver} ready — click to open package")
+            };
+            Some(StatusBarUpdatePill {
+                label: None,
+                tooltip: tooltip_text,
+                tone: UpdateTone::Ready,
+                show_dot: true,
+                progress: None,
+            })
+        }
+        AppUpdateState::Error {
+            release: Some(release),
+            ..
+        } => {
+            let ver = &release.version;
+            Some(StatusBarUpdatePill {
+                label: None,
+                tooltip: if is_zh() {
+                    format!("v{ver} 更新下载失败 · 点击重试")
+                } else {
+                    format!("Failed to download v{ver} — click to retry")
+                },
+                tone: UpdateTone::Error,
+                show_dot: true,
+                progress: None,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_release(version: &str) -> ReleaseInfo {
+        ReleaseInfo {
+            version: version.to_owned(),
+            tag_name: format!("v{version}"),
+            name: format!("v{version}"),
+            notes: "### Highlights\n- Faster Diff rendering\n- Code font settings\n".to_owned(),
+            html_url: "https://github.com/chobitsX/githalo/releases".to_owned(),
+            published_at: None,
+            asset_name: Some("GitHalo.dmg".to_owned()),
+            asset_url: Some("https://example.com/GitHalo.dmg".to_owned()),
+            asset_size: Some(12 * 1024 * 1024),
+            sha256_url: None,
+        }
+    }
+
+    #[test]
+    fn can_auto_check_in_state_allows_idle_uptodate_and_check_error_only() {
+        let rel = sample_release("1.0.0");
+        assert!(can_auto_check_in_state(&AppUpdateState::Idle));
+        assert!(can_auto_check_in_state(&AppUpdateState::UpToDate {
+            version: "1.0.0".to_owned(),
+        }));
+        assert!(can_auto_check_in_state(&AppUpdateState::Error {
+            message: "offline".to_owned(),
+            release: None,
+        }));
+
+        assert!(!can_auto_check_in_state(&AppUpdateState::Checking {
+            manual: false,
+        }));
+        assert!(!can_auto_check_in_state(&AppUpdateState::Checking {
+            manual: true,
+        }));
+        assert!(!can_auto_check_in_state(&AppUpdateState::Available {
+            release: rel.clone(),
+        }));
+        assert!(!can_auto_check_in_state(&AppUpdateState::Downloading {
+            release: rel.clone(),
+            downloaded: 10,
+            total: Some(100),
+            percent: Some(10),
+            stage: DownloadStage::Downloading,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }));
+        assert!(!can_auto_check_in_state(&AppUpdateState::ReadyToRestart {
+            prepared: PreparedUpdate {
+                release: rel.clone(),
+                package_path: std::path::PathBuf::from("/tmp/GitHalo.dmg"),
+                staged_app_path: None,
+                install_target: None,
+            },
+        }));
+        assert!(!can_auto_check_in_state(&AppUpdateState::Error {
+            message: "checksum mismatch".to_owned(),
+            release: Some(rel),
+        }));
+    }
+
+    #[test]
+    fn status_bar_pill_summary_tracks_each_update_stage() {
+        let rel = sample_release("1.2.0");
+        assert!(status_bar_pill_summary(&AppUpdateState::Idle).is_none());
+        assert!(
+            status_bar_pill_summary(&AppUpdateState::UpToDate {
+                version: "1.2.0".to_owned()
+            })
+            .is_none()
+        );
+        assert!(status_bar_pill_summary(&AppUpdateState::Checking { manual: false }).is_none());
+        assert!(
+            status_bar_pill_summary(&AppUpdateState::Error {
+                message: "offline".to_owned(),
+                release: None,
+            })
+            .is_none()
+        );
+
+        let checking = status_bar_pill_summary(&AppUpdateState::Checking { manual: true }).unwrap();
+        assert_eq!(checking.tone, UpdateTone::Checking);
+        assert!(checking.label.is_some());
+        assert!(!checking.show_dot);
+        assert!(checking.progress.is_none());
+
+        let available = status_bar_pill_summary(&AppUpdateState::Available {
+            release: rel.clone(),
+        })
+        .unwrap();
+        assert_eq!(available.tone, UpdateTone::Available);
+        assert!(available.label.is_none());
+        assert!(available.show_dot);
+        assert!(available.tooltip.contains("1.2.0"));
+
+        let downloading = status_bar_pill_summary(&AppUpdateState::Downloading {
+            release: rel.clone(),
+            downloaded: 42,
+            total: Some(100),
+            percent: Some(42),
+            stage: DownloadStage::Downloading,
+            cancel: Arc::new(AtomicBool::new(false)),
+        })
+        .unwrap();
+        assert_eq!(downloading.tone, UpdateTone::Downloading);
+        assert_eq!(downloading.label.as_deref(), Some("42%"));
+        assert!(!downloading.show_dot);
+        assert!((downloading.progress.unwrap() - 0.42).abs() < 0.001);
+
+        let verifying = status_bar_pill_summary(&AppUpdateState::Downloading {
+            release: rel.clone(),
+            downloaded: 100,
+            total: Some(100),
+            percent: Some(100),
+            stage: DownloadStage::VerifyingSignature,
+            cancel: Arc::new(AtomicBool::new(false)),
+        })
+        .unwrap();
+        assert_eq!(verifying.tone, UpdateTone::Downloading);
+        assert!(verifying.progress.unwrap() > 0.95);
+
+        let ready = status_bar_pill_summary(&AppUpdateState::ReadyToRestart {
+            prepared: PreparedUpdate {
+                release: rel.clone(),
+                package_path: std::path::PathBuf::from("/tmp/GitHalo.dmg"),
+                staged_app_path: Some(std::path::PathBuf::from("/tmp/GitHalo.app")),
+                install_target: Some(std::path::PathBuf::from("/Applications/GitHalo.app")),
+            },
+        })
+        .unwrap();
+        assert_eq!(ready.tone, UpdateTone::Ready);
+        assert!(ready.label.is_none());
+        assert!(ready.show_dot);
+        assert!(ready.tooltip.contains("1.2.0"));
+
+        let err_dl = status_bar_pill_summary(&AppUpdateState::Error {
+            message: "checksum mismatch".to_owned(),
+            release: Some(rel),
+        })
+        .unwrap();
+        assert_eq!(err_dl.tone, UpdateTone::Error);
+        assert!(err_dl.label.is_none());
+        assert!(err_dl.show_dot);
+        assert!(err_dl.tooltip.contains("1.2.0"));
     }
 }

@@ -1649,7 +1649,11 @@ impl DesktopView {
                         div()
                             .text_size(px(11.5))
                             .text_color(rgb(theme().subtle))
-                            .child(format!("{}  ·  {}", commit.author, commit.date)),
+                            .child(format!(
+                                "{}  ·  {}",
+                                commit.author,
+                                githalo::history::format_commit_short_datetime(commit)
+                            )),
                     ),
             )
             .when(preview.already_on_head(), |box_div| {

@@ -8,6 +8,7 @@ pub use commit::{
     commit_with_options, prepare_commit, quick_commit_scope, quick_commit_staged,
 };
 
+use crate::wsl::GitCommandExt as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
@@ -24,6 +25,7 @@ use crate::{
         self, WorktreeIdentity as RepoIdentity, checked, failure, line_content as line, object_id,
         os_string as os_bytes, run, split_at_byte as split_byte, worktree_identity,
     },
+    history::DiffQueryOptions,
     i18n::{is_zh, tr},
     worktree::WorktreeTarget,
 };
@@ -127,6 +129,7 @@ pub struct ChangeDiff {
     pub text: String,
     pub hunks: Vec<ChangeHunk>,
     pub full_context: bool,
+    pub ignore_whitespace: bool,
     identity: RepoIdentity,
     patch: patch::Preview,
 }
@@ -160,6 +163,23 @@ pub fn diff_with_context(
     file: &FileChange,
     full_context: bool,
 ) -> Result<ChangeDiff, String> {
+    diff_with_options(
+        snapshot,
+        side,
+        file,
+        DiffQueryOptions {
+            full_context,
+            ignore_whitespace: false,
+        },
+    )
+}
+
+pub fn diff_with_options(
+    snapshot: &ChangesSnapshot,
+    side: DiffSide,
+    file: &FileChange,
+    options: DiffQueryOptions,
+) -> Result<ChangeDiff, String> {
     if !snapshot.files(side).contains(file) {
         return Err(stale_diff().into());
     }
@@ -167,7 +187,7 @@ pub fn diff_with_context(
     repo.verify_identity(&snapshot.identity)?;
     let current = repo.changes_for_file(None, file)?;
     check_head(&snapshot.head, &current.head)?;
-    let result = repo.diff_with_context(None, &current, side, file, full_context)?;
+    let result = repo.diff_with_options(None, &current, side, file, options)?;
     repo.check_head(&snapshot.head)?;
     Ok(result)
 }
@@ -180,6 +200,13 @@ pub fn update_index(
 ) -> Result<(), String> {
     if worktree != &preview.worktree {
         return Err(stale_checkout().into());
+    }
+    if preview.ignore_whitespace && !hunk_ids.is_empty() {
+        return Err(tr(
+            "已开启忽略空白，请先关闭忽略空白后再执行按变更块操作",
+            "Ignore whitespace is enabled. Turn it off before staging or unstaging individual hunks",
+        )
+        .into());
     }
     let repo = Repo::open(worktree)?;
     repo.verify_identity(&preview.identity)?;
@@ -234,6 +261,13 @@ pub fn apply_diff_block_to_index(
 ) -> Result<(), String> {
     if worktree != &preview.worktree {
         return Err(stale_checkout().into());
+    }
+    if preview.ignore_whitespace {
+        return Err(tr(
+            "已开启忽略空白，请先关闭忽略空白后再执行按差异块暂存或取消暂存",
+            "Ignore whitespace is enabled. Turn it off before staging or unstaging individual diff blocks",
+        )
+        .into());
     }
     if matches!(
         preview.file.kind,
@@ -585,8 +619,10 @@ impl<'a> Repo<'a> {
     fn command(&self, index: Index<'_>) -> Command {
         let mut cmd = git::read_command(&self.worktree.root);
         if let Some(index) = index {
-            cmd.args(["-c", "core.hooksPath=/dev/null"])
-                .env("GIT_INDEX_FILE", crate::platform::git_path(index));
+            cmd.args(["-c", "core.hooksPath=/dev/null"]).env(
+                "GIT_INDEX_FILE",
+                crate::platform::git_path_for(&self.worktree.root, index),
+            );
         }
         cmd
     }
@@ -697,20 +733,26 @@ impl<'a> Repo<'a> {
         parse_status(self, &data)
     }
 
-    fn diff_with_context(
+    fn diff_with_options(
         &self,
         index: Index<'_>,
         snapshot: &ChangesSnapshot,
         side: DiffSide,
         file: &FileChange,
-        full_context: bool,
+        options: DiffQueryOptions,
     ) -> Result<ChangeDiff, String> {
         if !snapshot.files(side).contains(file) {
             return Err(stale_diff().into());
         }
+        let effective_ignore_ws =
+            options.ignore_whitespace && !matches!(file.kind, ChangeKind::Untracked);
+        let effective_opts = DiffQueryOptions {
+            full_context: options.full_context,
+            ignore_whitespace: effective_ignore_ws,
+        };
         let mut command = self.command(index);
-        patch::diff_args_with_context(&mut command, full_context);
-        let limit = if full_context {
+        patch::diff_args_with_options(&mut command, effective_opts);
+        let limit = if effective_opts.full_context {
             patch::FULL_PREVIEW_LIMIT
         } else {
             512 * 1024
@@ -766,7 +808,8 @@ impl<'a> Repo<'a> {
             file: file.clone(),
             text,
             hunks,
-            full_context,
+            full_context: effective_opts.full_context,
+            ignore_whitespace: effective_ignore_ws,
             identity: self.identity.clone(),
             patch,
         })
@@ -784,8 +827,16 @@ impl<'a> Repo<'a> {
         }
         self.verify_identity(&shown.identity)?;
         check_head(&shown.head, &snapshot.head)?;
-        let current =
-            self.diff_with_context(index, snapshot, shown.side, &shown.file, shown.full_context)?;
+        let current = self.diff_with_options(
+            index,
+            snapshot,
+            shown.side,
+            &shown.file,
+            DiffQueryOptions {
+                full_context: shown.full_context,
+                ignore_whitespace: shown.ignore_whitespace,
+            },
+        )?;
         if current != *shown {
             return Err(stale_diff().into());
         }
@@ -1448,7 +1499,7 @@ fn checked_input(command: &mut Command, input: &[u8], task: &str) -> Result<Vec<
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .git_spawn()
         .map_err(|error| {
             if is_zh() {
                 format!("无法运行 Git（{error}）")
@@ -1497,7 +1548,7 @@ mod tests {
         let out = Command::new("git")
             .current_dir(root)
             .args(args)
-            .output()
+            .git_output()
             .expect("git command");
         assert!(
             out.status.success(),
@@ -1611,12 +1662,61 @@ mod tests {
             &Command::new("git")
                 .current_dir(&root)
                 .args(["log", "-1", "--pretty=%B"])
-                .output()
+                .git_output()
                 .unwrap()
                 .stdout,
         )
         .into_owned();
         assert!(msg.contains("feat: update greeting"));
         assert!(msg.contains("Signed-off-by: GitHalo Tester <tester@githalo.dev>"));
+    }
+
+    #[test]
+    fn ignore_whitespace_hides_space_only_working_diff_and_guards_hunk_ops() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        run_git(&root, &["init", "-b", "main"]);
+        run_git(&root, &["config", "user.name", "GitHalo Tester"]);
+        run_git(&root, &["config", "user.email", "tester@githalo.dev"]);
+        fs::write(root.join("a.txt"), "hello world\n").unwrap();
+        run_git(&root, &["add", "a.txt"]);
+        run_git(&root, &["commit", "-m", "initial"]);
+
+        let target = WorktreeTarget {
+            id: WorktreeId::new(1).unwrap(),
+            root: root.clone(),
+            path_revision: 1,
+        };
+
+        // 仅添加缩进与行尾空格
+        fs::write(root.join("a.txt"), "   hello   world  \n").unwrap();
+        let snap = changes(&target).unwrap();
+        let file = &snap.unstaged[0];
+
+        let normal =
+            diff_with_options(&snap, DiffSide::Unstaged, file, DiffQueryOptions::default())
+                .unwrap();
+        assert!(!normal.ignore_whitespace);
+        assert!(!normal.text.trim().is_empty());
+
+        let ignored = diff_with_options(
+            &snap,
+            DiffSide::Unstaged,
+            file,
+            DiffQueryOptions {
+                full_context: false,
+                ignore_whitespace: true,
+            },
+        )
+        .unwrap();
+        assert!(ignored.ignore_whitespace);
+        assert!(ignored.text.trim().is_empty());
+
+        // 开启忽略空白时拒绝块级局部暂存，但整文件暂存仍可正常工作。
+        let block_err = apply_diff_block_to_index(&target, &ignored, 0, false).unwrap_err();
+        assert!(block_err.contains("忽略空白") || block_err.contains("Ignore whitespace"));
+        update_index(&target, &ignored, &[]).unwrap();
+        let after = changes(&target).unwrap();
+        assert_eq!(after.staged.len(), 1);
     }
 }

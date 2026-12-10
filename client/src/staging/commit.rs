@@ -812,7 +812,10 @@ impl Repo<'_> {
                 .args(["config", "--path", "--get", "core.hooksPath"]))
             {
                 Ok(out) if out.status.success() && !out.stdout.is_empty() => {
-                    let raw = PathBuf::from(os_bytes(line(&out.stdout)?)?);
+                    let raw = crate::platform::resolve_git_output_path(
+                        &self.worktree.root,
+                        &os_bytes(line(&out.stdout)?)?,
+                    );
                     if raw.is_absolute() {
                         raw
                     } else {
@@ -828,9 +831,15 @@ impl Repo<'_> {
                             "Could not read the Git hooks path",
                         ),
                     )?;
-                    self.worktree
-                        .root
-                        .join(PathBuf::from(os_bytes(line(&default_hooks)?)?))
+                    let resolved = crate::platform::resolve_git_output_path(
+                        &self.worktree.root,
+                        &os_bytes(line(&default_hooks)?)?,
+                    );
+                    if resolved.is_absolute() {
+                        resolved
+                    } else {
+                        self.worktree.root.join(resolved)
+                    }
                 }
             };
         let hooks = scratch.join("hooks");
@@ -845,13 +854,16 @@ impl Repo<'_> {
             .oid
             .clone()
             .unwrap_or_else(|| "0".repeat(plan.tree.len()));
+        let mut written_hooks = Vec::new();
         match fs::read_dir(&original_hooks) {
             Ok(entries) => {
                 for entry in entries {
                     let entry = entry.map_err(io_error)?;
                     let name = entry.file_name();
                     if name != "reference-transaction" && executable_hook(&entry.path())? {
-                        write_hook(&hooks.join(name), FORWARD_HOOK)?;
+                        let hook_path = hooks.join(name);
+                        write_hook(&hook_path, FORWARD_HOOK)?;
+                        written_hooks.push(hook_path);
                     }
                 }
             }
@@ -869,15 +881,20 @@ impl Repo<'_> {
                 });
             }
         }
-        write_hook(&hooks.join("reference-transaction"), &reference_hook())?;
+        let ref_hook_path = hooks.join("reference-transaction");
+        write_hook(&ref_hook_path, &reference_hook())?;
+        written_hooks.push(ref_hook_path);
+        // 在 Windows 上向 WSL2 写入的脚本默认不含 POSIX +x 位，需一次性赋权以便 Linux Git 执行。
+        crate::wsl::chmod_executable_if_wsl(&written_hooks)?;
+        let root = &self.worktree.root;
         let mut config = std::ffi::OsString::from("core.hooksPath=");
-        config.push(crate::platform::git_path(&hooks));
+        config.push(crate::platform::git_path_for(root, &hooks));
         command
             .args(["-c"])
             .arg(config)
             .env(
                 "GITHALO_ORIGINAL_HOOKS",
-                crate::platform::git_path(&original_hooks),
+                crate::platform::git_path_for(root, &original_hooks),
             )
             .env("GITHALO_COMMIT_REF", &primary_ref)
             .env(
@@ -892,19 +909,19 @@ impl Repo<'_> {
             .env("GITHALO_COMMIT_TREE", &plan.tree)
             .env(
                 "GITHALO_POST_INDEX",
-                crate::platform::git_path(&plan.remaining),
+                crate::platform::git_path_for(root, &plan.remaining),
             )
             .env(
                 "GITHALO_COMMIT_PREPARED",
-                crate::platform::git_path(&guard.prepared),
+                crate::platform::git_path_for(root, &guard.prepared),
             )
             .env(
                 "GITHALO_COMMIT_RECEIPT",
-                crate::platform::git_path(&guard.committed),
+                crate::platform::git_path_for(root, &guard.committed),
             )
             .env(
                 "GITHALO_REF_TRANSACTION",
-                crate::platform::git_path(&transaction),
+                crate::platform::git_path_for(root, &transaction),
             );
         Ok(guard)
     }

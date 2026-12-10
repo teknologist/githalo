@@ -12,6 +12,11 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use crate::branch_ops::PullStrategy;
+pub use crate::code_style::normalize_font_weight;
+use crate::code_style::{
+    CodeLineHeight, CodeStyleSnapshot, DEFAULT_CODE_FONT_SIZE, DEFAULT_CODE_FONT_WEIGHT,
+    DEFAULT_TAB_SIZE, normalize_code_font_size, normalize_tab_size,
+};
 use crate::theme::ThemePreference;
 
 /// Active display locale.
@@ -388,6 +393,26 @@ pub struct AppPreferences {
     pub language: LanguagePreference,
     pub theme: ThemePreference,
     pub ui_scale: u16,
+    /// 全局代码字号（px，范围 10..=22，默认 13）。
+    pub code_font_size: u16,
+    /// 代码与 Diff 行距密度档位。
+    pub code_line_height: CodeLineHeight,
+    /// 自定义代码等宽字体名称（空串表示跟随平台默认字体）。
+    pub code_font_family: String,
+    /// Tab 缩进宽度（2 / 4 / 8，默认 4）。
+    pub code_tab_size: u8,
+    /// Diff 查看时是否全局忽略空白字符变更（`--ignore-all-space`）。
+    pub diff_ignore_whitespace: bool,
+    /// 是否在 Diff 与内置编辑器中可视化显示空白字符与行尾空白。
+    pub diff_show_whitespace: bool,
+    /// 内置代码编辑器默认是否开启软换行。
+    pub editor_soft_wrap: bool,
+    /// 内置代码编辑器默认是否显示行号。
+    pub editor_show_line_numbers: bool,
+    /// 内置代码编辑器默认是否显示 Git 行变更标记。
+    pub editor_show_git_markers: bool,
+    /// 内置代码编辑器默认是否开启行内 Git Blame。
+    pub editor_show_inline_blame: bool,
     pub pull_strategy: PullStrategy,
     pub show_commit_details: bool,
     /// 提交详情面板停靠位置（右侧或底部，默认右侧）。
@@ -419,7 +444,7 @@ pub struct AppPreferences {
     pub auto_fetch_interval: AutoFetchInterval,
     /// 后台静默自动获取远端更新的范围（默认仅当前选中仓库）。
     pub auto_fetch_scope: AutoFetchScope,
-    /// 上次自动检查更新的 Unix 秒时间戳（用于 6 小时冷却节流）。
+    /// 上次自动检查更新的 Unix 秒时间戳（用于 1 小时冷却节流）。
     pub last_update_check_epoch: u64,
     /// 用户主动选择「跳过此版本」的版本号（如 `0.8.1`）。
     pub skipped_update_version: String,
@@ -433,26 +458,14 @@ pub struct AppPreferences {
     pub git_path: String,
     /// 按项目根路径配置的独立 Git 覆盖映射（`repo_root -> git_path_or_dir`）。
     pub repo_git_paths: BTreeMap<String, String>,
+    /// 默认本地仓库根目录（克隆远程仓库时用于自动补全完整目标路径）。
+    pub default_clone_dir: String,
     /// Font family for the interface (empty = platform default).
     pub ui_font: String,
-    /// Font family for code, diffs and hashes (empty = platform default monospace).
-    pub code_font: String,
-    /// Interface font weight (100–900, 400 = regular).
+    /// Interface font weight (100-900, 400 = regular).
     pub ui_font_weight: u16,
-    /// Code font weight (100–900, 400 = regular).
+    /// Code font weight (100-900, 400 = regular).
     pub code_font_weight: u16,
-    /// Code text size in percent of the default (see [`normalize_code_font_scale`]).
-    pub code_font_scale: u16,
-}
-
-/// Clamps a font weight to CSS-style steps of 100 between 100 and 900.
-pub fn normalize_font_weight(raw: u16) -> u16 {
-    ((raw.clamp(100, 900) + 50) / 100) * 100
-}
-
-/// Clamps the code text size to 70–200% in steps of 5%.
-pub fn normalize_code_font_scale(raw: u16) -> u16 {
-    ((raw.clamp(70, 200) + 2) / 5) * 5
 }
 
 /// Allowed UI zoom percentage presets (90% .. 130%).
@@ -477,6 +490,16 @@ impl Default for AppPreferences {
             language: LanguagePreference::System,
             theme: ThemePreference::System,
             ui_scale: 100,
+            code_font_size: DEFAULT_CODE_FONT_SIZE,
+            code_line_height: CodeLineHeight::Default,
+            code_font_family: String::new(),
+            code_tab_size: DEFAULT_TAB_SIZE,
+            diff_ignore_whitespace: false,
+            diff_show_whitespace: false,
+            editor_soft_wrap: false,
+            editor_show_line_numbers: true,
+            editor_show_git_markers: true,
+            editor_show_inline_blame: false,
             pull_strategy: PullStrategy::FastForwardOnly,
             show_commit_details: true,
             commit_details_position: CommitDetailsPosition::Right,
@@ -485,7 +508,7 @@ impl Default for AppPreferences {
             show_branches_panel: false,
             show_branches_drawer: true,
             branches_group_by_dir: true,
-            branches_show_tags: false,
+            branches_show_tags: true,
             branches_only_favorites: false,
             branches_click_mode: BranchClickMode::Filter,
             favorite_branches,
@@ -508,16 +531,31 @@ impl Default for AppPreferences {
             nested_repo_order: BTreeMap::new(),
             git_path: String::new(),
             repo_git_paths: BTreeMap::new(),
+            default_clone_dir: String::new(),
             ui_font: String::new(),
-            code_font: String::new(),
             ui_font_weight: 400,
-            code_font_weight: 400,
-            code_font_scale: 100,
+            code_font_weight: DEFAULT_CODE_FONT_WEIGHT,
         }
     }
 }
 
 impl AppPreferences {
+    /// 构造与当前偏好一致的代码排版快照，供启动时或保存前同步至全局原子状态。
+    pub fn code_style_snapshot(&self) -> CodeStyleSnapshot {
+        CodeStyleSnapshot {
+            font_size: normalize_code_font_size(self.code_font_size),
+            font_weight: normalize_font_weight(self.code_font_weight),
+            line_height: self.code_line_height,
+            font_family: self.code_font_family.trim().to_owned(),
+            tab_size: normalize_tab_size(self.code_tab_size),
+            show_whitespace: self.diff_show_whitespace,
+            editor_soft_wrap: self.editor_soft_wrap,
+            editor_show_line_numbers: self.editor_show_line_numbers,
+            editor_show_git_markers: self.editor_show_git_markers,
+            editor_show_inline_blame: self.editor_show_inline_blame,
+        }
+    }
+
     pub fn default_path() -> PathBuf {
         let mut path = crate::workspace::database_path();
         path.set_file_name("preferences.ini");
@@ -530,6 +568,10 @@ impl AppPreferences {
         };
         let mut prefs = Self::default();
         let mut has_branches_drawer_key = false;
+        let mut has_code_font_size_key = false;
+        let mut has_code_font_family_key = false;
+        let mut legacy_code_font: Option<String> = None;
+        let mut legacy_code_font_scale: Option<u16> = None;
         for line in content.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -548,6 +590,30 @@ impl AppPreferences {
                         prefs.ui_scale = normalize_ui_scale(parsed);
                     }
                 }
+                "code_font_size" => {
+                    if let Ok(parsed) = value.trim().parse::<u16>() {
+                        has_code_font_size_key = true;
+                        prefs.code_font_size = normalize_code_font_size(parsed);
+                    }
+                }
+                "code_line_height" => {
+                    prefs.code_line_height = CodeLineHeight::from_key(value);
+                }
+                "code_font_family" => {
+                    has_code_font_family_key = true;
+                    prefs.code_font_family = decode_pref_value(value.trim());
+                }
+                "code_tab_size" => {
+                    if let Ok(parsed) = value.trim().parse::<u8>() {
+                        prefs.code_tab_size = normalize_tab_size(parsed);
+                    }
+                }
+                "diff_ignore_whitespace" => prefs.diff_ignore_whitespace = parse_bool(value),
+                "diff_show_whitespace" => prefs.diff_show_whitespace = parse_bool(value),
+                "editor_soft_wrap" => prefs.editor_soft_wrap = parse_bool(value),
+                "editor_show_line_numbers" => prefs.editor_show_line_numbers = parse_bool(value),
+                "editor_show_git_markers" => prefs.editor_show_git_markers = parse_bool(value),
+                "editor_show_inline_blame" => prefs.editor_show_inline_blame = parse_bool(value),
                 "pull_strategy" => {
                     prefs.pull_strategy = match value.trim().to_ascii_lowercase().as_str() {
                         "merge" => PullStrategy::Merge,
@@ -618,11 +684,14 @@ impl AppPreferences {
                 "git_path" => {
                     prefs.git_path = decode_pref_value(value.trim());
                 }
+                "default_clone_dir" => {
+                    prefs.default_clone_dir = decode_pref_value(value.trim());
+                }
                 "ui_font" => {
                     prefs.ui_font = decode_pref_value(value.trim());
                 }
                 "code_font" => {
-                    prefs.code_font = decode_pref_value(value.trim());
+                    legacy_code_font = Some(decode_pref_value(value.trim()));
                 }
                 "ui_font_weight" => {
                     if let Ok(parsed) = value.trim().parse::<u16>() {
@@ -636,7 +705,7 @@ impl AppPreferences {
                 }
                 "code_font_scale" => {
                     if let Ok(parsed) = value.trim().parse::<u16>() {
-                        prefs.code_font_scale = normalize_code_font_scale(parsed);
+                        legacy_code_font_scale = Some(((parsed.clamp(70, 200) + 2) / 5) * 5);
                     }
                 }
                 "repo_git_override" => {
@@ -671,6 +740,16 @@ impl AppPreferences {
             prefs.show_branches_drawer = true;
             prefs.show_branches_panel = false;
         }
+        if !has_code_font_family_key
+            && let Some(font) = legacy_code_font
+            && !font.trim().is_empty()
+        {
+            prefs.code_font_family = font;
+        }
+        if !has_code_font_size_key && let Some(scale) = legacy_code_font_scale {
+            let px = (f32::from(DEFAULT_CODE_FONT_SIZE) * f32::from(scale) / 100.0).round() as u16;
+            prefs.code_font_size = normalize_code_font_size(px);
+        }
         prefs
     }
 
@@ -690,10 +769,20 @@ impl AppPreferences {
             .collect::<Vec<_>>()
             .join(",");
         let mut content = format!(
-            "language={}\ntheme={}\nui_scale={}\npull_strategy={}\nshow_commit_details={}\ncommit_details_position={}\ncommit_details_bottom_height={}\ndiff_side_by_side={}\nshow_branches_panel={}\nshow_branches_drawer={}\nbranches_group_by_dir={}\nbranches_show_tags={}\nbranches_only_favorites={}\nbranches_click_mode={}\nfavorite_branches={}\ncommit_group_by_dir={}\ncommit_staging_view={}\ncommit_review_before={}\ncommit_sign_off={}\ncommit_no_verify={}\ncommit_show_conventional={}\nshow_changes_to_parents={}\nmarkdown_view_mode={}\nmarkdown_show_toc={}\nauto_check_updates={}\nauto_fetch_interval={}\nauto_fetch_scope={}\nlast_update_check_epoch={}\nskipped_update_version={}\ngit_path={}\nui_font={}\ncode_font={}\nui_font_weight={}\ncode_font_weight={}\ncode_font_scale={}\n",
+            "language={}\ntheme={}\nui_scale={}\ncode_font_size={}\ncode_line_height={}\ncode_font_family={}\ncode_tab_size={}\ndiff_ignore_whitespace={}\ndiff_show_whitespace={}\neditor_soft_wrap={}\neditor_show_line_numbers={}\neditor_show_git_markers={}\neditor_show_inline_blame={}\npull_strategy={}\nshow_commit_details={}\ncommit_details_position={}\ncommit_details_bottom_height={}\ndiff_side_by_side={}\nshow_branches_panel={}\nshow_branches_drawer={}\nbranches_group_by_dir={}\nbranches_show_tags={}\nbranches_only_favorites={}\nbranches_click_mode={}\nfavorite_branches={}\ncommit_group_by_dir={}\ncommit_staging_view={}\ncommit_review_before={}\ncommit_sign_off={}\ncommit_no_verify={}\ncommit_show_conventional={}\nshow_changes_to_parents={}\nmarkdown_view_mode={}\nmarkdown_show_toc={}\nauto_check_updates={}\nauto_fetch_interval={}\nauto_fetch_scope={}\nlast_update_check_epoch={}\nskipped_update_version={}\ngit_path={}\ndefault_clone_dir={}\nui_font={}\nui_font_weight={}\ncode_font_weight={}\n",
             self.language.as_key(),
             self.theme.as_key(),
             normalize_ui_scale(self.ui_scale),
+            normalize_code_font_size(self.code_font_size),
+            self.code_line_height.as_key(),
+            encode_pref_value(self.code_font_family.trim()),
+            normalize_tab_size(self.code_tab_size),
+            self.diff_ignore_whitespace,
+            self.diff_show_whitespace,
+            self.editor_soft_wrap,
+            self.editor_show_line_numbers,
+            self.editor_show_git_markers,
+            self.editor_show_inline_blame,
             pull_key,
             self.show_commit_details,
             self.commit_details_position.as_key(),
@@ -721,11 +810,10 @@ impl AppPreferences {
             self.last_update_check_epoch,
             self.skipped_update_version,
             encode_pref_value(self.git_path.trim()),
+            encode_pref_value(&self.default_clone_dir),
             encode_pref_value(self.ui_font.trim()),
-            encode_pref_value(self.code_font.trim()),
-            self.ui_font_weight,
-            self.code_font_weight,
-            self.code_font_scale,
+            normalize_font_weight(self.ui_font_weight),
+            normalize_font_weight(self.code_font_weight),
         );
         if !self.recent_repos.is_empty() {
             let ids = self
@@ -749,9 +837,8 @@ impl AppPreferences {
             }
         }
         for (repo, git_path) in &self.repo_git_paths {
-            let repo = repo.trim();
             let git_path = git_path.trim();
-            if !repo.is_empty() && !git_path.is_empty() {
+            if !repo.trim().is_empty() && !git_path.is_empty() {
                 content.push_str(&format!(
                     "repo_git_override={}|{}\n",
                     encode_pref_value(repo),
@@ -769,6 +856,7 @@ fn encode_pref_value(raw: &str) -> String {
         match ch {
             '%' => out.push_str("%25"),
             '|' => out.push_str("%7C"),
+            ' ' => out.push_str("%20"),
             '\r' => out.push_str("%0D"),
             '\n' => out.push_str("%0A"),
             _ => out.push(ch),
@@ -785,6 +873,9 @@ fn decode_pref_value(raw: &str) -> String {
         let tail = &rest[pos..];
         if let Some(after) = tail.strip_prefix("%25") {
             out.push('%');
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("%20") {
+            out.push(' ');
             rest = after;
         } else if let Some(after) = tail.strip_prefix("%7C") {
             out.push('|');
@@ -860,6 +951,7 @@ mod tests {
     fn preferences_round_trip_on_disk() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("preferences.ini");
+        assert!(AppPreferences::default().branches_show_tags);
         assert_eq!(AppPreferences::load(&path), AppPreferences::default());
 
         let mut favorites = BTreeSet::new();
@@ -879,10 +971,24 @@ mod tests {
             r"C:\Work\My Repo".to_owned(),
             r"D:\Tools\Git\cmd\git.exe".to_owned(),
         );
+        repo_git_paths.insert(
+            r"\\?\UNC\wsl.localhost\Ubuntu\home\alice\repo ".to_owned(),
+            "/usr/bin/git".to_owned(),
+        );
         let saved = AppPreferences {
             language: LanguagePreference::EnUs,
             theme: ThemePreference::Light,
             ui_scale: 110,
+            code_font_size: 16,
+            code_line_height: CodeLineHeight::Relaxed,
+            code_font_family: "Fira Code".to_owned(),
+            code_tab_size: 2,
+            diff_ignore_whitespace: true,
+            diff_show_whitespace: true,
+            editor_soft_wrap: true,
+            editor_show_line_numbers: false,
+            editor_show_git_markers: false,
+            editor_show_inline_blame: true,
             pull_strategy: PullStrategy::Rebase,
             show_commit_details: false,
             commit_details_position: CommitDetailsPosition::Bottom,
@@ -891,7 +997,7 @@ mod tests {
             show_branches_panel: true,
             show_branches_drawer: false,
             branches_group_by_dir: false,
-            branches_show_tags: true,
+            branches_show_tags: false,
             branches_only_favorites: true,
             branches_click_mode: BranchClickMode::Navigate,
             favorite_branches: favorites,
@@ -914,11 +1020,10 @@ mod tests {
             nested_repo_order,
             git_path: "/usr/local/git/bin".to_owned(),
             repo_git_paths,
+            default_clone_dir: r"\\?\UNC\wsl.localhost\Ubuntu\home\alice\work ".to_owned(),
             ui_font: "Inter Display".to_owned(),
-            code_font: "JetBrains Mono".to_owned(),
             ui_font_weight: 300,
             code_font_weight: 500,
-            code_font_scale: 125,
         };
         saved.save(&path).unwrap();
         assert_eq!(AppPreferences::load(&path), saved);
@@ -994,6 +1099,18 @@ mod tests {
         );
         assert!(loaded.git_path.is_empty());
         assert!(loaded.repo_git_paths.is_empty());
+        assert!(loaded.default_clone_dir.is_empty());
+        assert_eq!(loaded.code_font_size, DEFAULT_CODE_FONT_SIZE);
+        assert_eq!(loaded.code_line_height, CodeLineHeight::Default);
+        assert!(loaded.code_font_family.is_empty());
+        assert_eq!(loaded.code_tab_size, DEFAULT_TAB_SIZE);
+        assert!(!loaded.diff_ignore_whitespace);
+        assert!(!loaded.diff_show_whitespace);
+        assert!(!loaded.editor_soft_wrap);
+        assert!(loaded.editor_show_line_numbers);
+        assert!(loaded.editor_show_git_markers);
+        assert!(!loaded.editor_show_inline_blame);
+        assert!(loaded.branches_show_tags);
     }
 
     #[test]

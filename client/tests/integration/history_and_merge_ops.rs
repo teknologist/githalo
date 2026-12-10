@@ -153,6 +153,28 @@ fn reset_modes_soft_mixed_hard_and_keep_match_git_semantics() {
 }
 
 #[test]
+fn hard_reset_rejects_a_replacement_at_the_same_path_and_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let (target, root) = init_repo(&dir, "repo");
+    let reset_to = commit_file(&root, "file.txt", "first\n", "first");
+    let head = commit_file(&root, "file.txt", "second\n", "second");
+    let preview = history_ops::preview_reset(&target, &reset_to).unwrap();
+
+    git(dir.path(), &["clone", "--local", "repo", "replacement"]);
+    let replacement = dir.path().join("replacement");
+    fs::write(replacement.join("file.txt"), "uncommitted replacement\n").unwrap();
+    fs::rename(&root, dir.path().join("original")).unwrap();
+    fs::rename(replacement, &root).unwrap();
+
+    assert!(history_ops::execute_reset(&preview, ResetMode::Hard).is_err());
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        fs::read_to_string(root.join("file.txt")).unwrap(),
+        "uncommitted replacement\n"
+    );
+}
+
+#[test]
 fn revert_clean_and_conflict_continue_and_abort() {
     let dir = tempfile::tempdir().unwrap();
     let (target, root) = init_repo(&dir, "repo");

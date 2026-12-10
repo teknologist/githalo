@@ -105,13 +105,31 @@ fn wait_for(
     }
 }
 
+fn rename_fixture_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match fs::rename(from, to) {
+            // Initial background Git reads can still hold files in the fixture
+            // after sync counts arrive. Windows denies a directory rename then.
+            Err(error)
+                if cfg!(windows)
+                    && matches!(error.raw_os_error(), Some(5 | 32))
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
+}
+
 #[test]
 fn first_retry_fetches_after_the_repository_reappears() {
     let fixture = Fixture::new(true);
     let (mut workspace, updates, id) = fixture.add_to_workspace();
     let git_dir = fixture.worktree.join(".git");
     let saved_git_dir = fixture.directory.path().join("saved-git");
-    fs::rename(&git_dir, &saved_git_dir).unwrap();
+    rename_fixture_dir(&git_dir, &saved_git_dir).expect("hide the fixture Git directory");
     workspace.dispatch(Action::Reload);
     wait_for(&mut workspace, &updates, |workspace| {
         workspace
@@ -122,7 +140,7 @@ fn first_retry_fetches_after_the_repository_reappears() {
             .is_some_and(|issue| issue.contains("不可访问"))
     });
 
-    fs::rename(saved_git_dir, git_dir).unwrap();
+    rename_fixture_dir(&saved_git_dir, &git_dir).expect("restore the fixture Git directory");
     git(
         &fixture.remote,
         &["update-ref", "refs/heads/base", UPSTREAM],

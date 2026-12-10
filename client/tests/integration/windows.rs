@@ -9,6 +9,93 @@ use githalo::{
 };
 
 #[test]
+fn unavailable_wsl_reports_launcher_errors_without_blocking_native_repositories() {
+    use githalo::{git, history, registry::Registry, workspace::Workspace, worktree::SyncStatus};
+    use std::time::{Duration, Instant};
+
+    // Use an unregistered distribution; this needs neither WSL nor Linux installed.
+    let missing = Path::new(
+        r"\\wsl.localhost\GitHalo-Missing-98e48de9-566c-4099-a0ec-0d4be394afbe\home\中文仓库",
+    );
+    let diagnostic = history::recent(missing).unwrap_err();
+    assert!(!diagnostic.is_empty());
+    assert!(!diagnostic.contains(['\0', '\u{fffd}']), "{diagnostic}");
+    let target = WorktreeTarget {
+        id: WorktreeId::new(1).unwrap(),
+        root: missing.to_owned(),
+        path_revision: 1,
+    };
+    let SyncStatus::WorktreeUnavailable { reason } = git::read_sync(&target).status else {
+        panic!("missing distribution should be unavailable");
+    };
+    // A filesystem probe would lose the launcher diagnosis and can start the
+    // interactive installer. All entry points must fail at hidden Git first.
+    for error in [
+        reason,
+        git::discover(missing).unwrap_err(),
+        git::read_local_changes_count(missing).unwrap_err(),
+        project_files::children(missing, Path::new("")).unwrap_err(),
+        project_files::read_file(missing, Path::new("note.txt")).unwrap_err(),
+    ] {
+        assert!(
+            error.contains(&diagnostic),
+            "{error:?} lacks {diagnostic:?}"
+        );
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let native = repo_admin::init_repository(&temp.path().join("普通仓库"), Some("main")).unwrap();
+    let db = temp.path().join("workspace.sqlite3");
+    {
+        let mut registry = Registry::open(&db).unwrap();
+        registry.register(missing, None).unwrap();
+        registry.register(&native, None).unwrap();
+    }
+    let (mut workspace, updates) = Workspace::new(db);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        while let Ok(update) = updates.try_recv() {
+            workspace.apply(update);
+        }
+        if workspace.ready
+            && workspace.repos.len() == 2
+            && workspace
+                .repos
+                .iter()
+                .all(|row| !row.loading && row.has_status())
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "mixed repository status did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let native_row = workspace
+        .repos
+        .iter()
+        .find(|row| row.target.root == native)
+        .unwrap();
+    assert!(
+        native_row.branch.starts_with("main"),
+        "{}",
+        native_row.branch
+    );
+    let missing_row = workspace
+        .repos
+        .iter()
+        .find(|row| row.target.root == missing)
+        .unwrap();
+    assert!(
+        missing_row
+            .issue
+            .as_ref()
+            .is_some_and(|issue| issue.contains(&diagnostic))
+    );
+}
+
+#[test]
 fn custom_git_routes_windows_paths_and_child_repositories_without_affecting_siblings() {
     use githalo::git_env::{
         effective_override_for, probe_git_executable, resolve_git_executable,

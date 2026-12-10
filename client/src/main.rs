@@ -18,6 +18,7 @@ fn main() {
     githalo::git_env::apply_settings(&githalo::git_env::GitBinarySettings::from_preferences(
         &prefs,
     ));
+    githalo::code_style::apply_code_style(&prefs.code_style_snapshot());
 
     let initial_appearance = match prefs.theme {
         ThemePreference::System => std::env::var("GITHALO_THEME")

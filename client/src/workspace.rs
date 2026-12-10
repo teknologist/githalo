@@ -224,6 +224,7 @@ pub enum Action {
     },
     CloseDiff,
     SetDiffFullContext(bool),
+    SetDiffIgnoreWhitespace(bool),
     ToggleDir(PathBuf),
     ExpandProjectDir(PathBuf),
     ReloadProjectTree,
@@ -423,6 +424,7 @@ pub struct Workspace {
     pub selected_file_parent: Option<String>,
     pub diff: Option<String>,
     pub diff_full_context: bool,
+    pub diff_ignore_whitespace: bool,
     pub tree: Vec<ProjectEntry>,
     pub tree_version: u64,
     pub project_git_status: BTreeMap<PathBuf, FileGitStatus>,
@@ -532,6 +534,7 @@ impl Workspace {
                 selected_file_parent: None,
                 diff: None,
                 diff_full_context: false,
+                diff_ignore_whitespace: false,
                 tree: vec![],
                 tree_version: 0,
                 project_git_status: BTreeMap::new(),
@@ -1301,6 +1304,42 @@ impl Workspace {
                         } else {
                             self.select_file(&path);
                         }
+                    }
+                }
+            }
+            Action::SetDiffIgnoreWhitespace(ignore) => {
+                let changed = self.diff_ignore_whitespace != ignore
+                    || self.daily.diff_ignore_whitespace != ignore
+                    || self.stashes.diff_ignore_whitespace != ignore;
+                self.diff_ignore_whitespace = ignore;
+                self.daily.diff_ignore_whitespace = ignore;
+                self.stashes.diff_ignore_whitespace = ignore;
+                if changed {
+                    if let Some(path) = self.selected_file.clone() {
+                        if let Some(parent_oid) = self.selected_file_parent.clone() {
+                            self.select_parent_file(&parent_oid, &path);
+                        } else {
+                            self.select_file(&path);
+                        }
+                    }
+                    if self.panel == Panel::Commit {
+                        if let (Some(snapshot), Some((side, path))) =
+                            (self.daily.changes.clone(), self.daily.selection.clone())
+                        {
+                            self.open_change(snapshot, side, path);
+                        }
+                    } else {
+                        self.daily.diff = None;
+                    }
+                    if self.panel == Panel::Stash {
+                        if let (Some(entry), Some(file)) = (
+                            self.stashes.selected.clone(),
+                            self.stashes.selected_file.clone(),
+                        ) {
+                            self.open_stash_file(entry, file);
+                        }
+                    } else {
+                        self.stashes.diff = None;
                     }
                 }
             }

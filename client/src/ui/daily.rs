@@ -23,7 +23,8 @@ use super::components::*;
 use super::file_icons::{file_type_icon, folder_type_icon};
 use super::file_viewer::reveal_in_file_manager;
 use super::history::{
-    DiffActionTone, DiffBlockActions, DiffBlockKind, ParsedPatch, SplitActionColumns, SplitDiffRow,
+    DiffActionTone, DiffBlockActions, DiffBlockKind, DiffRulerMode, ParsedPatch,
+    SplitActionColumns, SplitDiffRow, attach_diff_selection_handlers,
     attach_split_hscroll_handlers, diff_overview_ruler, split_column_header_with_center,
     split_horizontal_scrollbar_with_center,
 };
@@ -644,7 +645,11 @@ impl DailyUi {
     }
 
     pub(super) fn working_patch_ref(&self) -> Option<&ParsedPatch> {
-        self.patch.as_ref().map(|p| &p.patch)
+        self.patch.as_ref().map(|p| p.patch.as_ref())
+    }
+
+    pub(super) fn working_patch_rc(&self) -> Option<Rc<ParsedPatch>> {
+        self.patch.as_ref().map(|p| p.patch.clone())
     }
 }
 
@@ -680,7 +685,7 @@ impl Default for DailyUi {
 
 struct WorkingPatch {
     diff: Arc<ChangeDiff>,
-    patch: ParsedPatch,
+    patch: Rc<ParsedPatch>,
     applicable: bool,
     headers: BTreeMap<usize, usize>,
     split_headers: BTreeMap<usize, usize>,
@@ -713,7 +718,7 @@ impl WorkingPatch {
         (
             Self {
                 diff,
-                patch,
+                patch: Rc::new(patch),
                 applicable,
                 headers,
                 split_headers,
@@ -724,6 +729,77 @@ impl WorkingPatch {
 }
 
 impl DesktopView {
+    pub(super) fn rebuild_daily_patches_for_tab_size(&mut self, cx: &mut Context<Self>) {
+        if let Some(existing) = self.daily_ui.patch.as_ref() {
+            let diff = existing.diff.clone();
+            let (working, job) = WorkingPatch::new_async(diff);
+            self.schedule_patch_highlight(&working.patch, job, cx);
+            self.daily_ui.patch = Some(working);
+        }
+        if let Some(review) = self.workspace.daily.review.as_ref()
+            && let ReviewKind::Commit { preview, .. } = &review.kind
+        {
+            let (patch, job) = ParsedPatch::new_async(&preview.text);
+            let patch = Rc::new(patch);
+            self.schedule_patch_highlight(&patch, job, cx);
+            self.daily_ui.review_patch = Some((review.id, patch));
+        }
+    }
+
+    fn working_ignore_whitespace_banner(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = theme();
+        div()
+            .id(id)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .px(rems(1.))
+            .py(px(5.))
+            .bg(rgb(t.diff_hunk_bg))
+            .border_b_1()
+            .border_color(rgb(t.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .flex_1()
+                    .child(icon_sized(Icon::Compare, t.warning, 13.))
+                    .child(
+                        elide(tr(
+                            "已开启「忽略空白」，当前仅支持整文件暂存 / 取消暂存（按块与按行操作已禁用）",
+                            "Ignore whitespace is active — only whole-file stage/unstage is available (hunk & line actions are disabled)",
+                        ))
+                        .text_size(px(11.5))
+                        .text_color(rgb(t.text)),
+                    ),
+            )
+            .child(
+                command_button(
+                    if id == "fs-working-ignore-ws-banner" {
+                        "fs-working-disable-ignore-ws"
+                    } else {
+                        "working-disable-ignore-ws"
+                    },
+                    tr("关闭忽略空白", "Show whitespace diffs"),
+                    false,
+                    true,
+                )
+                .h(px(22.))
+                .text_size(px(11.))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.set_diff_ignore_whitespace(false, cx);
+                })),
+            )
+    }
+
     pub(super) fn commit_options(&self) -> CommitOptions {
         CommitOptions {
             sign_off: self.commit_sign_off,
@@ -924,7 +1000,13 @@ impl DesktopView {
         }
         let diff = self.workspace.daily.diff.as_ref();
         let previous = self.daily_ui.patch.as_ref().map(|patch| &patch.diff);
-        if !same_arc(previous, diff) {
+        let current_tab = githalo::code_style::tab_size();
+        let tab_stale = self
+            .daily_ui
+            .patch
+            .as_ref()
+            .is_some_and(|patch| patch.patch.tab_size != current_tab);
+        if !same_arc(previous, diff) || tab_stale {
             let same_file_and_side = match (previous, diff) {
                 (Some(prev), Some(next)) => {
                     prev.worktree == next.worktree
@@ -941,7 +1023,7 @@ impl DesktopView {
                 self.daily_ui.patch = None;
             }
             self.daily_ui.selected_hunks.clear();
-            if !same_file_and_side {
+            if !same_file_and_side && !tab_stale {
                 self.daily_ui.diff_block_idx = 0;
                 self.daily_ui.patch_scroll = UniformListScrollHandle::new();
             }
@@ -961,8 +1043,13 @@ impl DesktopView {
             }
         }
         let review = self.workspace.daily.review.as_ref();
-        if self.daily_ui.review_patch.as_ref().map(|(id, _)| *id) != review.map(|review| review.id)
-        {
+        let review_stale = match (self.daily_ui.review_patch.as_ref(), review) {
+            (Some((id, patch)), Some(rev)) => *id != rev.id || patch.tab_size != current_tab,
+            (None, Some(rev)) => matches!(rev.kind, ReviewKind::Commit { .. }),
+            (Some(_), None) => true,
+            (None, None) => false,
+        };
+        if review_stale {
             self.daily_ui.review_patch = review.and_then(|review| match &review.kind {
                 ReviewKind::Commit { preview, .. } => {
                     let (patch, job) = ParsedPatch::new_async(&preview.text);
@@ -3345,7 +3432,7 @@ impl DesktopView {
                 let meta = format!(
                     "{} · {}",
                     commit.oid.get(..7).unwrap_or(&commit.oid),
-                    commit.date
+                    githalo::history::format_commit_short_datetime(commit)
                 );
                 messages.push((subj.to_owned(), Some(meta)));
             }
@@ -3642,11 +3729,16 @@ impl DesktopView {
             })
             .child(div().flex_1())
             .children(patch.map(|patch| self.working_patch_commands(patch, cx)));
+        let show_ws_banner =
+            patch.is_some_and(|p| p.diff.ignore_whitespace && !p.patch.lines.is_empty());
         let content = match patch {
             _ if state.diff_loading && patch.is_none() => {
                 empty(tr("正在读取工作区 Diff…", "Loading working Diff…")).into_any_element()
             }
             Some(patch) if !patch.patch.lines.is_empty() => self.working_patch_list(patch, cx),
+            Some(patch) if patch.diff.ignore_whitespace || state.diff_ignore_whitespace => {
+                self.diff_ignored_whitespace_empty("working-diff-ws-empty", cx)
+            }
             Some(_) => empty(tr(
                 "此文件没有可显示的文本差异",
                 "No displayable text diff for this file",
@@ -3668,6 +3760,7 @@ impl DesktopView {
                     tr("工作区 Diff", "Working tree diff"),
                     format!("{}  ·  {path_display}", side_label(*side)),
                 )
+                .child(self.diff_whitespace_controls("working-diff-ws", true, cx))
                 .child(self.diff_context_toggle(
                     "working-diff-context",
                     self.workspace.daily.diff_full_context,
@@ -3698,6 +3791,9 @@ impl DesktopView {
                 ),
             )
             .child(toolbar)
+            .when(show_ws_banner, |panel| {
+                panel.child(self.working_ignore_whitespace_banner("working-ignore-ws-banner", cx))
+            })
             .child(content)
     }
 
@@ -3709,15 +3805,13 @@ impl DesktopView {
                 .size_full()
                 .bg(rgb(theme().panel))
                 .child(
-                    self.fullscreen_header_shell()
-                        .child(
-                            self.fullscreen_drag_region().child(
-                                elide(tr("工作区 Diff", "Working Tree Diff"))
-                                    .flex_1()
-                                    .min_w_0(),
-                            ),
-                        )
-                        .child(self.fullscreen_exit_button(cx)),
+                    self.fullscreen_header_shell(cx).child(
+                        self.fullscreen_drag_region().child(
+                            elide(tr("工作区 Diff", "Working Tree Diff"))
+                                .flex_1()
+                                .min_w_0(),
+                        ),
+                    ),
                 )
                 .child(empty(tr(
                     "未选择工作区变更文件",
@@ -3786,7 +3880,7 @@ impl DesktopView {
             && !state.diff_loading;
 
         let header = self
-            .fullscreen_header_shell()
+            .fullscreen_header_shell(cx)
             .child(
                 command_button("fs-working-prev-diff", "↑", false, diff_count > 0)
                     .h(px(23.))
@@ -3943,6 +4037,7 @@ impl DesktopView {
                         }),
                 )
             })
+            .child(self.diff_whitespace_controls("fs-working-diff-ws", true, cx))
             .child(self.diff_context_toggle(
                 "fs-working-diff-context",
                 self.workspace.daily.diff_full_context,
@@ -3954,14 +4049,18 @@ impl DesktopView {
                 cx,
             ))
             .child(self.diff_mode_toggle("fs-working-diff-mode", cx))
-            .children(patch.map(|p| self.working_patch_commands(p, cx)))
-            .child(self.fullscreen_exit_button(cx));
+            .children(patch.map(|p| self.working_patch_commands(p, cx)));
 
+        let show_ws_banner =
+            patch.is_some_and(|p| p.diff.ignore_whitespace && !p.patch.lines.is_empty());
         let content = match patch {
             _ if state.diff_loading && patch.is_none() => {
                 empty(tr("正在读取工作区 Diff…", "Loading working Diff…")).into_any_element()
             }
             Some(patch) if !patch.patch.lines.is_empty() => self.working_patch_list(patch, cx),
+            Some(patch) if patch.diff.ignore_whitespace || state.diff_ignore_whitespace => {
+                self.diff_ignored_whitespace_empty("fs-working-diff-ws-empty", cx)
+            }
             Some(_) => empty(tr(
                 "此文件没有可显示的文本差异",
                 "No displayable text diff for this file",
@@ -3979,6 +4078,10 @@ impl DesktopView {
             .size_full()
             .bg(rgb(theme().panel))
             .child(header)
+            .when(show_ws_banner, |panel| {
+                panel
+                    .child(self.working_ignore_whitespace_banner("fs-working-ignore-ws-banner", cx))
+            })
             .child(content)
     }
 
@@ -3987,7 +4090,12 @@ impl DesktopView {
             && !self.workspace.daily.diff_loading
             && !self.workspace.daily.changes_loading;
         let diff = &patch.diff;
-        let hunks = self.daily_ui.selected_hunks.len();
+        let ignore_ws = diff.ignore_whitespace || self.workspace.daily.diff_ignore_whitespace;
+        let hunks = if ignore_ws {
+            0
+        } else {
+            self.daily_ui.selected_hunks.len()
+        };
         let update = if diff.side == DiffSide::Staged {
             tr("取消暂存", "Unstage")
         } else {
@@ -4044,7 +4152,13 @@ impl DesktopView {
                                     draft_key(&update_diff.worktree),
                                     std::slice::from_ref(&update_diff.file.path),
                                 );
-                                let hunks = view.daily_ui.selected_hunks.iter().copied().collect();
+                                let hunks = if update_diff.ignore_whitespace
+                                    || view.workspace.daily.diff_ignore_whitespace
+                                {
+                                    Vec::new()
+                                } else {
+                                    view.daily_ui.selected_hunks.iter().copied().collect()
+                                };
                                 view.dispatch_daily(
                                     DailyAction::UpdateIndex {
                                         diff: update_diff.clone(),
@@ -4149,7 +4263,10 @@ impl DesktopView {
         ) {
             return None;
         }
-        if !patch.applicable {
+        if !patch.applicable
+            || diff.ignore_whitespace
+            || self.workspace.daily.diff_ignore_whitespace
+        {
             return None;
         }
         let disabled = !self.daily_can_write()
@@ -4292,6 +4409,8 @@ impl DesktopView {
     ) {
         if !self.daily_can_write()
             || self.daily_ui.applying_block
+            || diff.ignore_whitespace
+            || self.workspace.daily.diff_ignore_whitespace
             || !same_arc(self.workspace.daily.diff.as_ref(), Some(&diff))
         {
             return;
@@ -4424,6 +4543,8 @@ impl DesktopView {
     ) {
         if !self.daily_can_write()
             || self.daily_ui.applying_block
+            || diff.ignore_whitespace
+            || self.workspace.daily.diff_ignore_whitespace
             || !same_arc(self.workspace.daily.diff.as_ref(), Some(&diff))
         {
             return;
@@ -4491,6 +4612,9 @@ impl DesktopView {
                 ),
             };
             let ruler_scroll = self.daily_ui.patch_scroll.clone();
+            let sel_patch = patch.patch.clone();
+            let sel_scroll = self.daily_ui.patch_scroll.clone();
+            let selection_host = Some(self.diff_selection_host(cx));
             let h_scroll = patch.patch.h_scroll.clone();
             let center_w = block_actions
                 .as_ref()
@@ -4502,6 +4626,56 @@ impl DesktopView {
             } else {
                 patch.patch.split_rows.len()
             };
+            let list_wrap = div().flex_1().min_h_0().min_w_0().flex().flex_col().child(
+                uniform_list(
+                    "working-patch-split-lines",
+                    row_count,
+                    cx.processor(move |view, range: Range<usize>, _, cx| {
+                        let Some(patch) = view.daily_ui.patch.as_ref() else {
+                            return Vec::new();
+                        };
+                        let scroll_x = patch.patch.h_scroll.offset();
+                        let syntax_guard = patch.patch.borrow_syntax();
+                        range
+                            .filter_map(|vis_or_raw| {
+                                let index = if full_context {
+                                    *patch.patch.visible_split_rows.get(vis_or_raw)?
+                                } else {
+                                    vis_or_raw
+                                };
+                                let row = patch.patch.split_rows.get(index)?;
+                                if !full_context
+                                    && let Some(id) = patch.split_headers.get(&index)
+                                    && let SplitDiffRow::Banner { text, .. } = row
+                                {
+                                    Some(view.hunk_row(patch, *id, text.as_ref(), cx))
+                                } else {
+                                    let meta = patch.patch.split_meta.get(index);
+                                    let (left_syntax, right_syntax) = syntax_guard
+                                        .as_ref()
+                                        .map_or((&[][..], &[][..]), |s| s.split_at(index));
+                                    Some(
+                                        row.render_modern_with_actions(
+                                            meta,
+                                            scroll_x,
+                                            left_syntax,
+                                            right_syntax,
+                                            list_actions.as_ref(),
+                                            index,
+                                            Some(&patch.patch.selection),
+                                        )
+                                        .into_any_element(),
+                                    )
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.daily_ui.patch_scroll)
+                .flex_1()
+                .min_h_0()
+                .min_w_0(),
+            );
             let container = div()
                 .flex()
                 .flex_col()
@@ -4521,105 +4695,97 @@ impl DesktopView {
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
-                        .child(
-                            uniform_list(
-                                "working-patch-split-lines",
-                                row_count,
-                                cx.processor(move |view, range: Range<usize>, _, cx| {
-                                    let Some(patch) = view.daily_ui.patch.as_ref() else {
-                                        return Vec::new();
-                                    };
-                                    let scroll_x = patch.patch.h_scroll.offset();
-                                    let syntax_guard = patch.patch.borrow_syntax();
-                                    range
-                                        .filter_map(|vis_or_raw| {
-                                            let index = if full_context {
-                                                *patch.patch.visible_split_rows.get(vis_or_raw)?
-                                            } else {
-                                                vis_or_raw
-                                            };
-                                            let row = patch.patch.split_rows.get(index)?;
-                                            if !full_context
-                                                && let Some(id) = patch.split_headers.get(&index)
-                                                && let SplitDiffRow::Banner { text, .. } = row
-                                            {
-                                                Some(view.hunk_row(patch, *id, text.as_ref(), cx))
-                                            } else {
-                                                let meta = patch.patch.split_meta.get(index);
-                                                let (left_syntax, right_syntax) = syntax_guard
-                                                    .as_ref()
-                                                    .map_or((&[][..], &[][..]), |s| {
-                                                        s.split_at(index)
-                                                    });
-                                                Some(
-                                                    row.render_modern_with_actions(
-                                                        meta,
-                                                        scroll_x,
-                                                        left_syntax,
-                                                        right_syntax,
-                                                        list_actions.as_ref(),
-                                                    )
-                                                    .into_any_element(),
-                                                )
-                                            }
-                                        })
-                                        .collect::<Vec<_>>()
-                                }),
-                            )
-                            .track_scroll(&self.daily_ui.patch_scroll)
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0(),
-                        )
+                        .child(attach_diff_selection_handlers(
+                            list_wrap,
+                            sel_patch,
+                            sel_scroll,
+                            selection_host,
+                            true,
+                        ))
                         .child(diff_overview_ruler(
                             &patch.patch,
                             ruler_scroll,
-                            full_context,
+                            if full_context {
+                                DiffRulerMode::SplitVisible
+                            } else {
+                                DiffRulerMode::SplitAll
+                            },
                         )),
                 )
                 .children(split_horizontal_scrollbar_with_center(&h_scroll, center_w));
             return attach_split_hscroll_handlers(container, h_scroll).into_any_element();
         }
         let full_context = self.workspace.daily.diff_full_context;
-        uniform_list(
-            "working-patch-lines",
-            patch.patch.lines.len(),
-            cx.processor(move |view, range: Range<usize>, _, cx| {
-                let Some(patch) = view.daily_ui.patch.as_ref() else {
-                    return Vec::new();
-                };
-                let syntax_guard = patch.patch.borrow_syntax();
-                range
-                    .filter_map(|index| {
-                        let line = patch.patch.lines.get(index)?;
-                        Some(
-                            if !full_context && let Some(id) = patch.headers.get(&index) {
-                                view.hunk_row(patch, *id, line.text.as_ref(), cx)
-                            } else {
-                                let block_start = patch
-                                    .patch
-                                    .unified_block_starts
-                                    .get(index)
-                                    .copied()
-                                    .flatten();
-                                let spans = syntax_guard
-                                    .as_ref()
-                                    .map_or(&[][..], |s| s.unified_at(index));
-                                line.row_with_actions(spans, block_start, block_actions.as_ref())
+        let ruler_scroll = self.daily_ui.patch_scroll.clone();
+        let sel_patch = patch.patch.clone();
+        let sel_scroll = self.daily_ui.patch_scroll.clone();
+        let selection_host = Some(self.diff_selection_host(cx));
+        let list_wrap = div().flex_1().min_h_0().min_w_0().flex().flex_col().child(
+            uniform_list(
+                "working-patch-lines",
+                patch.patch.lines.len(),
+                cx.processor(move |view, range: Range<usize>, _, cx| {
+                    let Some(patch) = view.daily_ui.patch.as_ref() else {
+                        return Vec::new();
+                    };
+                    let syntax_guard = patch.patch.borrow_syntax();
+                    range
+                        .filter_map(|index| {
+                            let line = patch.patch.lines.get(index)?;
+                            Some(
+                                if !full_context && let Some(id) = patch.headers.get(&index) {
+                                    view.hunk_row(patch, *id, line.text.as_ref(), cx)
+                                } else {
+                                    let block_start = patch
+                                        .patch
+                                        .unified_block_starts
+                                        .get(index)
+                                        .copied()
+                                        .flatten();
+                                    let spans = syntax_guard
+                                        .as_ref()
+                                        .map_or(&[][..], |s| s.unified_at(index));
+                                    line.row_with_options(
+                                        spans,
+                                        block_start,
+                                        block_actions.as_ref(),
+                                        index,
+                                        None,
+                                        Some(&patch.patch.selection),
+                                    )
                                     .into_any_element()
-                            },
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .with_width_from_item(patch.patch.longest)
-        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .track_scroll(&self.daily_ui.patch_scroll)
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .into_any_element()
+                                },
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .with_width_from_item(patch.patch.longest)
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+            .track_scroll(&self.daily_ui.patch_scroll)
+            .flex_1()
+            .min_h_0()
+            .min_w_0(),
+        );
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .bg(rgb(theme().panel))
+            .child(attach_diff_selection_handlers(
+                list_wrap,
+                sel_patch,
+                sel_scroll,
+                selection_host,
+                false,
+            ))
+            .child(diff_overview_ruler(
+                &patch.patch,
+                ruler_scroll,
+                DiffRulerMode::Unified,
+            ))
+            .into_any_element()
     }
 
     fn hunk_row(
@@ -4629,7 +4795,8 @@ impl DesktopView {
         title: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = self.daily_ui.selected_hunks.contains(&id);
+        let ignore_ws = patch.diff.ignore_whitespace || self.workspace.daily.diff_ignore_whitespace;
+        let selected = !ignore_ws && self.daily_ui.selected_hunks.contains(&id);
         let toggled = if selected {
             Toggled::True
         } else {
@@ -4648,7 +4815,7 @@ impl DesktopView {
             .aria_toggled(toggled)
             .tab_index(0)
             .w_full()
-            .h(rems(1.375))
+            .h(px(githalo::code_style::row_height_px()))
             .overflow_hidden()
             .px(px(9.))
             .flex()
@@ -4656,11 +4823,24 @@ impl DesktopView {
             .gap(px(6.))
             .bg(rgb(if selected { t.active } else { t.diff_hunk_bg }))
             .text_color(rgb(t.link))
-            .text_size(rems(0.76))
+            .text_size(px(
+                (githalo::code_style::font_size_px() * 0.92).clamp(11.0, 16.0)
+            ))
             .whitespace_nowrap()
-            .hover(move |row| row.bg(rgb(t.active)))
-            .focus_visible(move |row| row.bg(rgb(t.active)))
-            .child(check_indicator(selected))
+            .when(!ignore_ws, |row| {
+                row.hover(move |r| r.bg(rgb(t.active)))
+                    .focus_visible(move |r| r.bg(rgb(t.active)))
+                    .child(check_indicator(selected))
+            })
+            .when(ignore_ws, |row| {
+                row.opacity(0.68).tooltip(tooltip(
+                    tr(
+                        "已开启忽略空白，暂不可勾选变更块；关闭后可恢复按块操作",
+                        "Hunk selection is disabled while Ignore Whitespace is active",
+                    )
+                    .to_owned(),
+                ))
+            })
             .child(elide(label).flex_1().min_w_0())
             .when(can_fullscreen_hunk, |row| {
                 row.child(
@@ -4703,14 +4883,16 @@ impl DesktopView {
                         })),
                 )
             })
-            .on_click(cx.listener(move |view, _, _, cx| {
-                if same_arc(view.workspace.daily.diff.as_ref(), Some(&diff))
-                    && !view.daily_ui.selected_hunks.remove(&id)
-                {
-                    view.daily_ui.selected_hunks.insert(id);
-                }
-                cx.notify();
-            }))
+            .when(!ignore_ws, |row| {
+                row.on_click(cx.listener(move |view, _, _, cx| {
+                    if same_arc(view.workspace.daily.diff.as_ref(), Some(&diff))
+                        && !view.daily_ui.selected_hunks.remove(&id)
+                    {
+                        view.daily_ui.selected_hunks.insert(id);
+                    }
+                    cx.notify();
+                }))
+            })
             .into_any_element()
     }
 

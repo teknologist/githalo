@@ -1249,7 +1249,11 @@ impl DesktopView {
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(rgb(theme().subtle))
-                                    .child(format!("{}  ·  {}", commit.author, commit.date)),
+                                    .child(format!(
+                                        "{}  ·  {}",
+                                        commit.author,
+                                        githalo::history::format_commit_short_datetime(commit)
+                                    )),
                             ),
                     )
                     .child(
@@ -1478,7 +1482,11 @@ impl DesktopView {
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(rgb(theme().subtle))
-                                    .child(format!("{}  ·  {}", commit.author, commit.date)),
+                                    .child(format!(
+                                        "{}  ·  {}",
+                                        commit.author,
+                                        githalo::history::format_commit_short_datetime(commit)
+                                    )),
                             ),
                     )
                     .when(preview.is_merge_commit(), |box_div| {
@@ -3118,9 +3126,9 @@ fn conflict_pane(
             .h(height)
             .overflow_y_scroll()
             .p(px(8.))
-            .text_size(px(11.5))
-            .line_height(px(16.5))
-            .font_family(crate::ui::history::mono_font())
+            .text_size(px(githalo::code_style::font_size_px()))
+            .line_height(px(githalo::code_style::row_height_px()))
+            .font_family(crate::ui::history::code_font())
             .text_color(rgb(if side.binary {
                 theme().subtle
             } else {

@@ -591,7 +591,7 @@ pub fn execute_interactive(
             format!("Could not write the Rebase plan file ({e})")
         }
     })?;
-    let seq_editor = format!("cp {} ", shell_quote(&todo_file));
+    let seq_editor = format!("cp {} ", shell_quote(&checkout.worktree.root, &todo_file));
 
     let mut cmd = checkout.write_command();
     attach_rebase_editor(&checkout, &mut cmd);
@@ -971,7 +971,7 @@ impl Checkout {
                 "--no-show-signature",
                 "--no-color",
                 "-z",
-                "--format=%H%x00%P%x00%an%x00%as%x00%s",
+                crate::history::COMMIT_LOG_FORMAT,
                 oid,
                 "--",
             ]),
@@ -1003,6 +1003,7 @@ impl Checkout {
             parents: next()?.split_whitespace().map(String::from).collect(),
             author: next()?,
             date: next()?,
+            timestamp: next()?.trim().parse::<i64>().ok(),
             subject: next()?,
             refs: Vec::new(),
         })
@@ -1021,7 +1022,7 @@ impl Checkout {
             "--no-show-signature",
             "--no-color",
             "-z",
-            "--format=%H%x00%P%x00%an%x00%as%x00%s",
+            crate::history::COMMIT_LOG_FORMAT,
         ]);
         match base_oid {
             Some(base) => {
@@ -1062,6 +1063,7 @@ impl Checkout {
                 parents: next()?.split_whitespace().map(String::from).collect(),
                 author: next()?,
                 date: next()?,
+                timestamp: next()?.trim().parse::<i64>().ok(),
                 subject: next()?,
                 refs: Vec::new(),
             });
@@ -1103,8 +1105,8 @@ fn read_usize(path: &Path) -> Option<usize> {
     read_trimmed(path)?.parse().ok()
 }
 
-fn shell_quote(path: &Path) -> String {
-    let git_path = crate::platform::git_path(path);
+fn shell_quote(root: &Path, path: &Path) -> String {
+    let git_path = crate::platform::git_path_for(root, path);
     let text = git_path.to_string_lossy();
     format!("'{}'", text.replace('\'', "'\\''"))
 }
@@ -1187,7 +1189,11 @@ fn attach_rebase_editor(checkout: &Checkout, cmd: &mut Command) {
         .join(MSG_DIR_NAME)
         .join("editor.sh");
     if editor.is_file() {
-        cmd.env("GIT_EDITOR", shell_quote(&editor));
+        // 显式通过 `sh` 启动脚本，兼容 Windows 下向 WSL2 9P 写入脚本默认无 POSIX +x 权限位的场景。
+        cmd.env(
+            "GIT_EDITOR",
+            format!("sh {}", shell_quote(&checkout.worktree.root, &editor)),
+        );
     }
 }
 

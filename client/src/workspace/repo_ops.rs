@@ -1904,9 +1904,18 @@ impl Workspace {
                 let request = self.next_id();
                 self.repo_ops.compare_diff_request = request;
                 self.repo_ops.compare_diff_loading = true;
+                let options = history::DiffQueryOptions {
+                    full_context: false,
+                    ignore_whitespace: self.diff_ignore_whitespace,
+                };
                 self.runtime.detail.run(move || {
-                    let result =
-                        history::compare_file_diff(&target.root, &from_oid, &to_oid, &file);
+                    let result = history::compare_file_diff_with_options(
+                        &target.root,
+                        &from_oid,
+                        &to_oid,
+                        &file,
+                        options,
+                    );
                     event(RepoOpEvent::CompareDiff(request, file, result))
                 });
             }
@@ -1948,9 +1957,17 @@ impl Workspace {
                 let request = self.next_id();
                 self.repo_ops.compare_diff_request = request;
                 self.repo_ops.compare_diff_loading = true;
+                let options = history::DiffQueryOptions {
+                    full_context: false,
+                    ignore_whitespace: self.diff_ignore_whitespace,
+                };
                 self.runtime.detail.run(move || {
-                    let result =
-                        history::compare_working_tree_file_diff(&target.root, &from_oid, &file);
+                    let result = history::compare_working_tree_file_diff_with_options(
+                        &target.root,
+                        &from_oid,
+                        &file,
+                        options,
+                    );
                     event(RepoOpEvent::CompareDiff(request, file, result))
                 });
             }

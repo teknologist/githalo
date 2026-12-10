@@ -26,6 +26,67 @@ const AUTO_DIVERGED_NESTED_CAP: usize = 20;
 const FILTERED_NESTED_VISIBLE_LIMIT: usize = 30;
 const NESTED_EXPAND_STEP: usize = 30;
 
+const SIDEBAR_PARENT_PL: f32 = 8.0;
+const SIDEBAR_TOGGLE_BTN_W: f32 = 18.0;
+const SIDEBAR_ICON_GAP: f32 = 4.0;
+const SIDEBAR_TOP_ICON_X: f32 = SIDEBAR_PARENT_PL + SIDEBAR_TOGGLE_BTN_W + SIDEBAR_ICON_GAP; // 30.0
+const SIDEBAR_NESTED_GUIDE_GAP: f32 = 6.0;
+
+#[derive(Clone, Copy, Debug)]
+struct SidebarTreeMetrics {
+    top_icon_x: f32,
+    #[cfg_attr(not(test), allow(dead_code))]
+    top_text_x: f32,
+    parent_branch_indent: f32,
+    leaf_branch_indent: f32,
+    nested_guide_x: f32,
+    nested_row_pl: f32,
+}
+
+/// 根据当前根字号计算侧栏仓库树的像素级对齐基准，确保主仓、子仓与分支行严格对齐。
+fn sidebar_tree_metrics(rem_px: f32) -> SidebarTreeMetrics {
+    let icon_w = rem_px.max(10.0);
+    let top_icon_x = SIDEBAR_TOP_ICON_X;
+    let top_text_x = top_icon_x + icon_w + SIDEBAR_ICON_GAP;
+    // 1px 竖直引导线居中落在父仓库图标正下方（100% 缩放下：30 + 8 - 0.5 -> 37px）
+    let nested_guide_x = (top_icon_x + icon_w * 0.5 - 0.5).floor();
+    let nested_row_x = nested_guide_x + 1.0 + SIDEBAR_NESTED_GUIDE_GAP;
+    // 让子仓库图标精确对齐父仓库标题左缘（100% 缩放下：44 + 6 = 50px，相对父仓图标右移 20px）
+    let nested_row_pl = (top_text_x - nested_row_x).max(4.0);
+    SidebarTreeMetrics {
+        top_icon_x,
+        top_text_x,
+        parent_branch_indent: top_text_x - SIDEBAR_PARENT_PL,
+        leaf_branch_indent: top_text_x - top_icon_x,
+        nested_guide_x,
+        nested_row_pl,
+    }
+}
+
+/// 虚拟列表中的嵌套行外壳：用外层 padding 替代在列表根元素上会被忽略的 margin，
+/// 并将引导竖线稳定锚定到父仓库图标正下方。
+fn nested_tree_row_shell(
+    metrics: SidebarTreeMetrics,
+    bottom_pad: Pixels,
+    content: impl IntoElement,
+) -> Div {
+    let mut outer = div().w_full().min_w_0().pl(px(metrics.nested_guide_x));
+    if bottom_pad > px(0.) {
+        outer = outer.pb(bottom_pad);
+    }
+    outer.child(
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .pl(px(SIDEBAR_NESTED_GUIDE_GAP))
+            .border_l_1()
+            .border_color(rgb(theme().border_strong))
+            .child(content),
+    )
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum RepoFilterMode {
     #[default]
@@ -2026,17 +2087,28 @@ impl DesktopView {
                     window,
                 )
             }
-            SidebarRow::ScanningNested { parent_id, group } => div()
+            SidebarRow::ScanningNested { parent_id, group } => {
+                let metrics = sidebar_tree_metrics(f32::from(window.rem_size()));
+                nested_tree_row_shell(
+                    metrics,
+                    px(0.),
+                    div().py(px(2.)).pr(px(4.)).child(
+                        div()
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(5.))
+                            .bg(rgb(theme().card))
+                            .border_1()
+                            .border_color(rgb(theme().border))
+                            .text_size(px(11.))
+                            .text_color(rgb(theme().subtle))
+                            .child(tr("正在扫描子仓库…", "Scanning nested repositories…")),
+                    ),
+                )
                 .id((
                     "scanning-nested",
                     scoped_repo_element_key(group, parent_id, false),
                 ))
-                .ml(px(17.))
-                .pl(px(12.))
-                .border_l_1()
-                .border_color(rgb(theme().border))
-                .py(px(2.))
-                .pr(px(4.))
                 .on_drop::<ExternalPaths>(window.listener_for(
                     entity,
                     move |view, paths: &ExternalPaths, _, cx| {
@@ -2049,19 +2121,8 @@ impl DesktopView {
                         view.drop_repo_to_group(dragged, group, cx);
                     },
                 ))
-                .child(
-                    div()
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(5.))
-                        .bg(rgb(theme().card))
-                        .border_1()
-                        .border_color(rgb(theme().border))
-                        .text_size(px(11.))
-                        .text_color(rgb(theme().subtle))
-                        .child(tr("正在扫描子仓库…", "Scanning nested repositories…")),
-                )
-                .into_any_element(),
+                .into_any_element()
+            }
             SidebarRow::DiscoveredNested {
                 parent_id,
                 group,
@@ -2094,10 +2155,9 @@ impl DesktopView {
         div()
             .id("repo-background-dirty-scanning")
             .w_full()
-            .mt(px(4.))
-            .mb(px(2.))
             .px(px(8.))
-            .py(px(4.))
+            .pt(px(8.))
+            .pb(px(6.))
             .flex()
             .items_center()
             .gap(px(5.))
@@ -2338,11 +2398,10 @@ impl DesktopView {
             format!("{count} nested repos found")
         };
         let parent_key = scoped_repo_element_key(group, parent_id, false);
-        div()
+        let metrics = sidebar_tree_metrics(f32::from(window.rem_size()));
+        let banner_card = div()
             .id(("nested-banner", parent_key))
-            .ml(px(29.))
-            .mr(px(3.))
-            .my(px(2.))
+            .w_full()
             .px(px(8.))
             .py(px(4.))
             .rounded(px(6.))
@@ -2353,18 +2412,6 @@ impl DesktopView {
             .items_center()
             .gap(px(6.))
             .min_w_0()
-            .on_drop::<ExternalPaths>(window.listener_for(
-                entity,
-                move |view, paths: &ExternalPaths, _, cx| {
-                    view.drop_external_paths(paths, group, cx);
-                },
-            ))
-            .on_drop::<DraggedRepo>(window.listener_for(
-                entity,
-                move |view, dragged: &DraggedRepo, _, cx| {
-                    view.drop_repo_to_group(dragged, group, cx);
-                },
-            ))
             .on_hover(window.listener_for(entity, move |view, hovered: &bool, _, cx| {
                 let tip = hovered.then(|| {
                     let name = view
@@ -2453,8 +2500,31 @@ impl DesktopView {
                             cx,
                         );
                     })),
-            )
-            .into_any_element()
+            );
+
+        nested_tree_row_shell(
+            metrics,
+            px(0.),
+            div()
+                .w_full()
+                .min_w_0()
+                .py(px(2.))
+                .pr(px(4.))
+                .child(banner_card),
+        )
+        .on_drop::<ExternalPaths>(window.listener_for(
+            entity,
+            move |view, paths: &ExternalPaths, _, cx| {
+                view.drop_external_paths(paths, group, cx);
+            },
+        ))
+        .on_drop::<DraggedRepo>(window.listener_for(
+            entity,
+            move |view, dragged: &DraggedRepo, _, cx| {
+                view.drop_repo_to_group(dragged, group, cx);
+            },
+        ))
+        .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2471,6 +2541,7 @@ impl DesktopView {
         window: &mut Window,
     ) -> AnyElement {
         let parent_key = scoped_repo_element_key(group, parent_id, false);
+        let metrics = sidebar_tree_metrics(f32::from(window.rem_size()));
         let step_target = current_limit
             .saturating_add(NESTED_EXPAND_STEP)
             .min(total_children);
@@ -2500,12 +2571,12 @@ impl DesktopView {
                         .flex_1()
                         .min_w_0()
                         .h(rems(1.5))
-                        .pl(px(8.))
+                        .pl(px(metrics.nested_row_pl))
                         .pr(px(6.))
                         .rounded(px(5.))
                         .flex()
                         .items_center()
-                        .gap(px(5.))
+                        .gap(px(SIDEBAR_ICON_GAP))
                         .text_size(rems(0.71))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme().brand_text))
@@ -2596,12 +2667,12 @@ impl DesktopView {
                 .tab_index(0)
                 .mt(px(1.))
                 .h(rems(1.5))
-                .pl(px(8.))
+                .pl(px(metrics.nested_row_pl))
                 .pr(px(6.))
                 .rounded(px(5.))
                 .flex()
                 .items_center()
-                .gap(px(5.))
+                .gap(px(SIDEBAR_ICON_GAP))
                 .text_size(rems(0.71))
                 .text_color(rgb(theme().subtle))
                 .hover(|s| s.bg(rgb(theme().hover)).text_color(rgb(theme().text)))
@@ -2615,13 +2686,7 @@ impl DesktopView {
                 .into_any_element()
         };
 
-        div()
-            .ml(px(17.))
-            .pl(px(12.))
-            .pb(px(2.))
-            .border_l_1()
-            .border_color(rgb(theme().border))
-            .min_w_0()
+        nested_tree_row_shell(metrics, px(2.), controls)
             .on_drop::<ExternalPaths>(window.listener_for(
                 entity,
                 move |view, paths: &ExternalPaths, _, cx| {
@@ -2634,7 +2699,6 @@ impl DesktopView {
                     view.drop_repo_to_group(dragged, group, cx);
                 },
             ))
-            .child(controls)
             .into_any_element()
     }
 
@@ -2930,6 +2994,7 @@ impl DesktopView {
     ) -> AnyElement {
         let id = repo.target.id;
         let row_key = scoped_repo_element_key(group, id, nested_parent.is_some());
+        let metrics = sidebar_tree_metrics(f32::from(window.rem_size()));
         let active_write = self.workspace.active_write(id);
         let active_remote_pill: Option<(String, u32, u32, u32)> = if let Some(active) = active_write
         {
@@ -3264,6 +3329,7 @@ impl DesktopView {
             .aria_selected(selected)
             .tab_index(0)
             .relative()
+            .w_full()
             .min_w_0()
             .rounded(px(6.))
             .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(theme().brand_bg)))
@@ -3387,19 +3453,18 @@ impl DesktopView {
         };
 
         if single_line {
-            let pl = if nested_parent.is_some() {
-                px(8.)
+            let pl = px(if nested_parent.is_some() {
+                metrics.nested_row_pl
             } else {
-                px(30.)
-            };
-            let row_el = base_row
+                metrics.top_icon_x
+            });
+            let mut row_el = base_row
                 .h(rems(if nested_parent.is_some() { 1.625 } else { 1.75 }))
                 .pl(pl)
                 .pr(px(4.))
-                .my(px(0.5))
                 .flex()
                 .items_center()
-                .gap(px(5.))
+                .gap(px(SIDEBAR_ICON_GAP))
                 .child(icon(
                     Icon::RepoBook,
                     if selected {
@@ -3413,7 +3478,7 @@ impl DesktopView {
                 .child(
                     elide(repo.name.clone())
                         .flex_shrink_0()
-                        .max_w(px(138.))
+                        .max_w(px(if nested_parent.is_some() { 124. } else { 138. }))
                         .text_size(rems(if nested_parent.is_some() {
                             0.78
                         } else {
@@ -3460,16 +3525,15 @@ impl DesktopView {
                 .child(more_btn);
 
             if nested_parent.is_some() {
-                return div()
-                    .ml(px(17.))
-                    .pl(px(12.))
-                    .border_l_1()
-                    .border_color(rgb(theme().border))
-                    .min_w_0()
-                    .child(row_el)
-                    .into_any_element();
+                row_el = row_el.my(px(0.5));
+                return nested_tree_row_shell(metrics, px(0.), row_el).into_any_element();
             }
-            return row_el.into_any_element();
+            return div()
+                .w_full()
+                .min_w_0()
+                .py(px(0.5))
+                .child(row_el)
+                .into_any_element();
         }
 
         // 含子仓库胶囊、历史缓存状态或筛选命中说明的仓库行
@@ -3616,9 +3680,9 @@ impl DesktopView {
             .child(more_btn);
 
         let branch_indent = if nested_summary.is_some() {
-            px(40.)
+            px(metrics.parent_branch_indent)
         } else {
-            px(18.)
+            px(metrics.leaf_branch_indent)
         };
         let filter_reason: Option<(String, u32, bool)> = if is_container_only {
             let text = match filter_mode {
@@ -3775,15 +3839,16 @@ impl DesktopView {
                 }));
 
         let row_pl = if nested_summary.is_some() {
-            px(8.)
+            px(SIDEBAR_PARENT_PL)
+        } else if nested_parent.is_some() {
+            px(metrics.nested_row_pl)
         } else {
-            px(30.)
+            px(metrics.top_icon_x)
         };
-        base_row
+        let row_el = base_row
             .pl(row_pl)
             .pr(px(4.))
             .py(px(4.))
-            .my(px(1.))
             .text_size(rems(0.8125))
             .line_height(rems(1.15))
             .child(first)
@@ -3798,7 +3863,15 @@ impl DesktopView {
                 .pr(px(5.))
                 .text_size(rems(0.66))
                 .text_color(rgb(theme().warning))
-            }))
+            }));
+        if nested_parent.is_some() {
+            return nested_tree_row_shell(metrics, px(0.), row_el.my(px(1.))).into_any_element();
+        }
+        div()
+            .w_full()
+            .min_w_0()
+            .py(px(1.))
+            .child(row_el)
             .into_any_element()
     }
 
@@ -4380,7 +4453,11 @@ fn repo_hover_summary(repo: &RepoRow) -> String {
     if let Some(issue) = &repo.issue {
         parts.push(issue.clone());
     }
-    let root_str = repo.target.root.to_string_lossy();
+    if let Some(wsl) = githalo::wsl::parse_wsl_path(&repo.target.root) {
+        parts.push(format!("WSL2 ({})", wsl.distro));
+    }
+    let display_root = githalo::platform::display_path(&repo.target.root);
+    let root_str = display_root.to_string_lossy();
     parts.push(super::abbreviate_home_path(&root_str));
     parts.join("  ·  ")
 }
@@ -4813,5 +4890,41 @@ mod tests {
         assert!(narrow.dot_only);
         assert!(narrow.tight);
         assert!(narrow.allow_shrink);
+    }
+
+    #[test]
+    fn sidebar_tree_metrics_aligns_nested_children_under_parent_title() {
+        for rem_px in [13.6_f32, 16.0, 20.0] {
+            let m = sidebar_tree_metrics(rem_px);
+            assert_eq!(m.top_icon_x, 30.0);
+            assert!(
+                (m.parent_branch_indent + SIDEBAR_PARENT_PL - m.top_text_x).abs() < 0.01,
+                "parent branch indent misaligned at rem={rem_px}"
+            );
+            assert!(
+                (m.leaf_branch_indent + m.top_icon_x - m.top_text_x).abs() < 0.01,
+                "leaf branch indent misaligned at rem={rem_px}"
+            );
+            assert!(
+                m.nested_guide_x > m.top_icon_x && m.nested_guide_x < m.top_icon_x + rem_px,
+                "guide line should sit under parent icon at rem={rem_px}"
+            );
+            let child_icon_x = m.nested_guide_x + 1.0 + SIDEBAR_NESTED_GUIDE_GAP + m.nested_row_pl;
+            assert!(
+                (child_icon_x - m.top_text_x).abs() < 0.01,
+                "child icon ({child_icon_x}) should align with parent title ({}) at rem={rem_px}",
+                m.top_text_x
+            );
+            assert!(
+                child_icon_x - m.top_icon_x >= 16.0,
+                "child icon must clearly indent right of parent icon at rem={rem_px}"
+            );
+            assert!(m.nested_row_pl >= 4.0);
+        }
+
+        let default = sidebar_tree_metrics(16.0);
+        assert_eq!(default.nested_guide_x, 37.0);
+        assert_eq!(default.top_text_x, 50.0);
+        assert_eq!(default.nested_row_pl, 6.0);
     }
 }
